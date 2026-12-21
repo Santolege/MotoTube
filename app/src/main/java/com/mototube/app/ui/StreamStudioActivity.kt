@@ -1,0 +1,1540 @@
+package com.mototube.app.ui
+
+import android.Manifest
+import android.annotation.SuppressLint
+import android.content.Context
+import android.content.Intent
+import android.content.IntentFilter
+import android.content.pm.ActivityInfo
+import android.content.pm.PackageManager
+import android.graphics.Color
+import android.media.AudioManager
+import android.media.MediaRecorder
+import android.media.ToneGenerator
+import android.media.projection.MediaProjectionManager
+import android.net.Uri
+import android.os.BatteryManager
+import android.os.Build
+import android.os.Bundle
+import android.os.Environment
+import android.os.SystemClock
+import android.speech.tts.TextToSpeech
+import android.speech.tts.UtteranceProgressListener
+import android.webkit.WebViewClient
+import android.view.LayoutInflater
+import android.view.MotionEvent
+import android.view.SurfaceHolder
+import android.view.View
+import android.view.WindowManager
+import android.widget.ArrayAdapter
+import android.widget.EditText
+import android.widget.SeekBar
+import android.widget.Toast
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.appcompat.app.AlertDialog
+import androidx.appcompat.app.AppCompatActivity
+import androidx.core.content.ContextCompat
+import androidx.lifecycle.lifecycleScope
+import androidx.recyclerview.widget.LinearLayoutManager
+import com.mototube.app.MotoTubeApp
+import com.mototube.app.R
+import com.mototube.app.data.LiveChatMessage
+import com.mototube.app.data.LocalStore
+import com.mototube.app.data.StreamProfile
+import com.mototube.app.data.YouTubeApi
+import com.mototube.app.databinding.ActivityStreamStudioBinding
+import com.mototube.app.databinding.DialogStreamSettingsBinding
+import com.mototube.app.stream.InteractiveEffectType
+import com.mototube.app.stream.ScreenStreamService
+import com.mototube.app.stream.StreamOverlayTheme
+import com.mototube.app.stream.StreamThemeRenderer
+import com.pedro.common.ConnectChecker
+import com.pedro.encoder.TimestampMode
+import com.pedro.encoder.input.audio.CustomAudioEffect
+import com.pedro.encoder.input.gl.render.filters.BeautyFilterRender
+import com.pedro.encoder.input.gl.render.filters.BlackFilterRender
+import com.pedro.encoder.input.gl.render.filters.ContrastFilterRender
+import com.pedro.encoder.input.gl.render.filters.GreyScaleFilterRender
+import com.pedro.encoder.input.gl.render.filters.NoFilterRender
+import com.pedro.encoder.input.gl.render.filters.SepiaFilterRender
+import com.pedro.encoder.input.gl.render.filters.SharpnessFilterRender
+import com.pedro.encoder.input.gl.render.filters.TemperatureFilterRender
+import com.pedro.encoder.input.gl.render.filters.`object`.ImageObjectFilterRender
+import com.pedro.encoder.input.gl.render.filters.`object`.TextObjectFilterRender
+import com.pedro.encoder.input.video.CameraHelper
+import com.pedro.encoder.utils.gl.TranslateTo
+import com.pedro.library.rtmp.RtmpCamera2
+import com.pedro.library.util.BitrateAdapter
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.isActive
+import kotlinx.coroutines.launch
+import java.io.File
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
+import java.util.concurrent.Executors
+
+class StreamStudioActivity : AppCompatActivity(), ConnectChecker, SurfaceHolder.Callback {
+
+    private lateinit var b: ActivityStreamStudioBinding
+    private lateinit var profile: StreamProfile
+    @Volatile
+    private var rtmpCamera: RtmpCamera2? = null
+    @Volatile
+    private var previewRequested = false
+    private val cameraExecutor = Executors.newSingleThreadExecutor()
+    private var bitrateAdapter: BitrateAdapter? = null
+    private lateinit var chatAdapter: LiveChatAdapter
+
+    private var isMicMuted = false
+    private var isBrbMode = false
+    private var isTorchOn = false
+    private var isTestStreaming = false
+    private var lastTestFile: File? = null
+    private var currentFilterIdx = 0
+    private var currentBitrateKbps = 0L
+    private var streamStartElapsedMs = 0L
+    private var timerJob: Job? = null
+    private var chatJob: Job? = null
+    private var likePollJob: Job? = null
+    private var chatTtsJob: Job? = null
+    private var alertHideJob: Job? = null
+    private var themeAnimJob: Job? = null
+    private var motionDetectJob: Job? = null
+    private var lastKnownLikes: Long = -1L
+    private var themeFilter: ImageObjectFilterRender? = null
+    private var themeRenderer: StreamThemeRenderer? = null
+    private var currentTheme: StreamOverlayTheme = StreamOverlayTheme.NONE
+    private var prevMotionGrid: IntArray? = null
+    private var reconnectAttempts = 0
+    private var tts: TextToSpeech? = null
+    private var ttsReady = false
+    @Volatile
+    private var isTtsSpeaking = false
+    @Volatile
+    private var lastSpeechElapsedMs = 0L
+    private val alertedIds = HashSet<String>()
+    private val spokenChatIds = HashSet<String>()
+    private val chatTtsQueue = ArrayDeque<LiveChatMessage>()
+    private var testChatLangIdx = 0
+
+    private val filterNames = arrayOf(
+        "Без фильтра", "Бьюти (сглаживание)", "Чёткость", "Чёрно-белый",
+        "Сепия", "Контраст", "Тёплый свет"
+    )
+
+    private val permLauncher = registerForActivityResult(
+        ActivityResultContracts.RequestMultiplePermissions()
+    ) { granted ->
+        val camOk = granted[Manifest.permission.CAMERA] == true ||
+            ContextCompat.checkSelfPermission(this, Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED
+        val micOk = granted[Manifest.permission.RECORD_AUDIO] == true ||
+            ContextCompat.checkSelfPermission(this, Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED
+        if (camOk && micOk) {
+            openCameraAsync()
+        } else {
+            Toast.makeText(this, "Нужны разрешения на камеру и микрофон для стрима", Toast.LENGTH_LONG).show()
+        }
+    }
+
+    private val screenCaptureLauncher = registerForActivityResult(
+        ActivityResultContracts.StartActivityForResult()
+    ) { result ->
+        if (result.resultCode == RESULT_OK && result.data != null) {
+            val fullUrl = buildFullRtmpUrl()
+            if (fullUrl == null) {
+                Toast.makeText(this, "Сначала укажите ключ трансляции в настройках", Toast.LENGTH_LONG).show()
+                showSettingsDialog()
+                return@registerForActivityResult
+            }
+            val svcIntent = Intent(this, ScreenStreamService::class.java).apply {
+                action = ScreenStreamService.ACTION_START
+                putExtra(ScreenStreamService.EXTRA_RESULT_CODE, result.resultCode)
+                putExtra(ScreenStreamService.EXTRA_DATA, result.data)
+                putExtra(ScreenStreamService.EXTRA_URL, fullUrl)
+                putExtra(ScreenStreamService.EXTRA_WIDTH, profile.width)
+                putExtra(ScreenStreamService.EXTRA_HEIGHT, profile.height)
+                putExtra(ScreenStreamService.EXTRA_FPS, profile.fps)
+                putExtra(ScreenStreamService.EXTRA_V_BITRATE, profile.videoBitrateKbps * 1024)
+                putExtra(ScreenStreamService.EXTRA_A_BITRATE, profile.audioBitrateKbps * 1024)
+            }
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                startForegroundService(svcIntent)
+            } else {
+                startService(svcIntent)
+            }
+            Toast.makeText(this, "Стрим экрана запущен! Можно свернуть приложение.", Toast.LENGTH_LONG).show()
+            updateScreenModeButton()
+        }
+    }
+
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+        b = ActivityStreamStudioBinding.inflate(layoutInflater)
+        setContentView(b.root)
+        window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+
+        profile = MotoTubeApp.instance.store.getStreamProfile()
+        currentTheme = StreamOverlayTheme.fromId(profile.overlayThemeId)
+        applyOrientation()
+
+        setupChatOverlay()
+        setupDonationWidget()
+        initTts()
+        setupControls()
+        b.surfaceView.holder.addCallback(this)
+
+        b.surfaceView.setOnTouchListener { v, event ->
+            val cam = rtmpCamera ?: return@setOnTouchListener false
+            if (event.pointerCount > 1) {
+                cam.setZoom(event)
+            } else if (event.action == MotionEvent.ACTION_MOVE && currentTheme == StreamOverlayTheme.NEW_YEAR_INTERACTIVE_DRIFT) {
+                themeRenderer?.onHandWave(1f)
+            } else if (event.action == MotionEvent.ACTION_UP) {
+                runCatching { cam.tapToFocus(event) }
+            }
+            true
+        }
+
+        requestRequiredPermissions()
+        startTelemetryLoop()
+    }
+
+    private fun applyOrientation() {
+        requestedOrientation = if (profile.landscape) {
+            ActivityInfo.SCREEN_ORIENTATION_LANDSCAPE
+        } else {
+            ActivityInfo.SCREEN_ORIENTATION_PORTRAIT
+        }
+    }
+
+    private fun requestRequiredPermissions() {
+        val perms = mutableListOf(
+            Manifest.permission.CAMERA,
+            Manifest.permission.RECORD_AUDIO
+        )
+        if (Build.VERSION.SDK_INT <= Build.VERSION_CODES.P) {
+            perms.add(Manifest.permission.WRITE_EXTERNAL_STORAGE)
+        }
+        val missing = perms.filter {
+            ContextCompat.checkSelfPermission(this, it) != PackageManager.PERMISSION_GRANTED
+        }
+        if (missing.isEmpty()) {
+            if (b.surfaceView.holder.surface?.isValid == true) {
+                openCameraAsync()
+            }
+        } else {
+            permLauncher.launch(missing.toTypedArray())
+        }
+    }
+
+    private fun openCameraAsync() {
+        if (previewRequested) return
+        previewRequested = true
+        cameraExecutor.execute {
+            if (isFinishing || isDestroyed) {
+                previewRequested = false
+                return@execute
+            }
+            if (rtmpCamera == null) {
+                runCatching {
+                    rtmpCamera = RtmpCamera2(b.surfaceView, this).apply {
+                        streamClient.setReTries(5)
+                    }
+                }.onFailure { err ->
+                    previewRequested = false
+                    runOnUiThread {
+                        Toast.makeText(this, "Камера недоступна: ${err.message}", Toast.LENGTH_SHORT).show()
+                    }
+                    return@execute
+                }
+            }
+            startPreviewOnBg()
+        }
+    }
+
+    private fun startPreviewOnBg() {
+        val cam = rtmpCamera ?: return
+        if (!cam.isOnPreview) {
+            runCatching {
+                cam.startPreview(CameraHelper.Facing.BACK, profile.width, profile.height)
+                runOnUiThread {
+                    applyFilter(currentFilterIdx)
+                }
+            }.onFailure {
+                runCatching { cam.startPreview(CameraHelper.Facing.BACK) }
+                    .onFailure {
+                        runCatching { cam.startPreview(CameraHelper.Facing.FRONT) }
+                            .onFailure { err ->
+                                previewRequested = false
+                                runOnUiThread {
+                                    Toast.makeText(
+                                        this,
+                                        "Не удалось запустить камеру: ${err.message}",
+                                        Toast.LENGTH_LONG
+                                    ).show()
+                                }
+                            }
+                    }
+            }
+        }
+    }
+
+    private fun initTts() {
+        tts = TextToSpeech(this) { status ->
+            if (status == TextToSpeech.SUCCESS) {
+                val appLang = Locale.getDefault().language
+                val targetLocale = when (appLang) {
+                    "uk" -> Locale("uk", "UA")
+                    "en" -> Locale.US
+                    else -> Locale("ru", "RU")
+                }
+                val res = tts?.setLanguage(targetLocale)
+                ttsReady = res != TextToSpeech.LANG_MISSING_DATA && res != TextToSpeech.LANG_NOT_SUPPORTED
+                if (!ttsReady) {
+                    val ruRes = tts?.setLanguage(Locale("ru", "RU"))
+                    ttsReady = ruRes != TextToSpeech.LANG_MISSING_DATA && ruRes != TextToSpeech.LANG_NOT_SUPPORTED
+                }
+                if (!ttsReady) {
+                    tts?.setLanguage(Locale.US)
+                    ttsReady = true
+                }
+                tts?.setOnUtteranceProgressListener(object : UtteranceProgressListener() {
+                    override fun onStart(utteranceId: String?) {
+                        isTtsSpeaking = true
+                    }
+                    override fun onDone(utteranceId: String?) {
+                        isTtsSpeaking = false
+                    }
+                    @Deprecated("Deprecated in Java")
+                    override fun onError(utteranceId: String?) {
+                        isTtsSpeaking = false
+                    }
+                    override fun onError(utteranceId: String?, errorCode: Int) {
+                        isTtsSpeaking = false
+                    }
+                })
+            }
+        }
+        startChatTtsWorker()
+    }
+
+    private fun detectSpeechLocale(text: String): Locale {
+        val lower = text.lowercase(Locale.ROOT)
+        // 1. Unambiguous Ukrainian letters
+        if (lower.any { it == 'ї' || it == 'є' || it == 'і' || it == 'ґ' }) {
+            return Locale("uk", "UA")
+        }
+        // 2. Unambiguous Russian letters
+        if (lower.any { it == 'ы' || it == 'э' || it == 'ъ' || it == 'ё' }) {
+            return Locale("ru", "RU")
+        }
+        // 3. Unique Ukrainian words when no ї/є/і/ґ appeared
+        val words = lower.split(Regex("[^\\p{L}']+")).filter { it.isNotEmpty() }
+        if (words.any { it in UKRAINIAN_MARKER_WORDS }) {
+            return Locale("uk", "UA")
+        }
+        // 4. Count Cyrillic vs Latin characters
+        var cyrillic = 0
+        var latin = 0
+        for (ch in lower) {
+            when {
+                ch in 'а'..'я' -> cyrillic++
+                ch in 'a'..'z' -> latin++
+            }
+        }
+        return when {
+            latin > 0 && latin >= cyrillic -> Locale.US
+            cyrillic > 0 -> Locale("ru", "RU")
+            else -> Locale.US
+        }
+    }
+
+    private fun speakWithDetectedLanguage(text: String, detectSourceText: String, utteranceId: String) {
+        val engine = tts ?: return
+        if (!ttsReady) return
+        val target = detectSpeechLocale(detectSourceText)
+        val res = engine.setLanguage(target)
+        if (res == TextToSpeech.LANG_MISSING_DATA || res == TextToSpeech.LANG_NOT_SUPPORTED) {
+            // Fallback gracefully if a voice pack isn't installed on the device
+            val fallback = if (target.language == "uk") Locale("ru", "RU") else Locale.US
+            engine.setLanguage(fallback)
+        }
+        isTtsSpeaking = true
+        engine.speak(text, TextToSpeech.QUEUE_ADD, null, utteranceId)
+    }
+
+    private suspend fun speakAndWait(text: String, locale: Locale, utteranceId: String) {
+        val engine = tts ?: return
+        if (!ttsReady || text.isBlank()) return
+        val res = engine.setLanguage(locale)
+        if (res == TextToSpeech.LANG_MISSING_DATA || res == TextToSpeech.LANG_NOT_SUPPORTED) {
+            val fallback = if (locale.language == "uk") Locale("ru", "RU") else Locale.US
+            engine.setLanguage(fallback)
+        }
+        isTtsSpeaking = true
+        engine.speak(text, TextToSpeech.QUEUE_ADD, null, utteranceId)
+        val start = SystemClock.elapsedRealtime()
+        while (isTtsSpeaking && SystemClock.elapsedRealtime() - start < 15_000L) {
+            delay(100L)
+        }
+    }
+
+    private fun startChatTtsWorker() {
+        chatTtsJob?.cancel()
+        chatTtsJob = lifecycleScope.launch {
+            while (isActive) {
+                val nextMsg = synchronized(chatTtsQueue) {
+                    if (chatTtsQueue.isNotEmpty()) chatTtsQueue.removeFirst() else null
+                }
+                if (nextMsg == null) {
+                    delay(250L)
+                    continue
+                }
+                if (!profile.chatTtsEnabled || !ttsReady) {
+                    continue
+                }
+
+                // Wait until any previous TTS utterance finishes
+                val speakWaitStart = SystemClock.elapsedRealtime()
+                while (isActive && isTtsSpeaking && SystemClock.elapsedRealtime() - speakWaitStart < 12_000L) {
+                    delay(150L)
+                }
+
+                // Wait until streamer stops speaking (1.5s silence) OR 5-second timeout expires
+                val waitStart = SystemClock.elapsedRealtime()
+                while (isActive && SystemClock.elapsedRealtime() - waitStart < CHAT_TTS_WAIT_TIMEOUT_MS) {
+                    val sinceSpeech = SystemClock.elapsedRealtime() - lastSpeechElapsedMs
+                    if (lastSpeechElapsedMs == 0L || sinceSpeech >= SPEECH_SILENCE_MS) {
+                        break
+                    }
+                    delay(200L)
+                }
+
+                if (!profile.chatTtsEnabled || !ttsReady) continue
+
+                // Detect language strictly from the message text itself (independent of author nickname!)
+                val rawMessage = nextMsg.message.trim()
+                if (rawMessage.isBlank()) continue
+                val msgLocale = detectSpeechLocale(rawMessage)
+                val linkWord = when (msgLocale.language) {
+                    "uk" -> "посилання"
+                    "en" -> "link"
+                    else -> "ссылка"
+                }
+                val writesWord = when (msgLocale.language) {
+                    "uk" -> "пише"
+                    "en" -> "writes"
+                    else -> "пишет"
+                }
+                val cleanText = rawMessage
+                    .replace(Regex("https?://\\S+"), linkWord)
+                    .trim()
+                    .take(180)
+                if (cleanText.isBlank()) continue
+
+                val authorClean = nextMsg.author.trim()
+                if (authorClean.isNotBlank()) {
+                    val authorLocale = detectSpeechLocale(authorClean)
+                    if (authorLocale.language == msgLocale.language) {
+                        speakAndWait("$authorClean $writesWord", msgLocale, "chat_a_${System.currentTimeMillis()}")
+                    } else {
+                        // Speak nickname in its own language, then "пишет/пише/writes" in message language
+                        speakAndWait(authorClean, authorLocale, "chat_n_${System.currentTimeMillis()}")
+                        if (!profile.chatTtsEnabled) continue
+                        speakAndWait(writesWord, msgLocale, "chat_w_${System.currentTimeMillis()}")
+                    }
+                    if (!profile.chatTtsEnabled) continue
+                    // 1.5 second pause between "<author> пишет" and the actual comment text
+                    delay(1500L)
+                }
+
+                if (!profile.chatTtsEnabled) continue
+                speakAndWait(cleanText, msgLocale, "chat_m_${System.currentTimeMillis()}")
+                delay(500L)
+            }
+        }
+    }
+
+    private fun enqueueChatForTts(msg: LiveChatMessage) {
+        if (!profile.chatTtsEnabled) return
+        if (!spokenChatIds.add(msg.id)) return
+        synchronized(chatTtsQueue) {
+            while (chatTtsQueue.size >= 20) {
+                chatTtsQueue.removeFirst()
+            }
+            chatTtsQueue.addLast(msg)
+        }
+    }
+
+    private fun attachSpeechDetector(cam: RtmpCamera2) {
+        // Ultra-lightweight read-only VAD (zero allocations, zero PCM modification)
+        cam.setCustomAudioEffect(object : CustomAudioEffect() {
+            override fun process(pcmBuffer: ByteArray): ByteArray {
+                var i = 0
+                val len = pcmBuffer.size - 1
+                while (i < len) {
+                    val sample = ((pcmBuffer[i + 1].toInt() shl 8) or (pcmBuffer[i].toInt() and 0xFF)).toShort().toInt()
+                    val abs = if (sample < 0) -sample else sample
+                    if (abs > SPEECH_THRESHOLD) {
+                        lastSpeechElapsedMs = SystemClock.elapsedRealtime()
+                        break
+                    }
+                    i += 32
+                }
+                return pcmBuffer
+            }
+        })
+    }
+
+    @SuppressLint("SetJavaScriptEnabled")
+    private fun setupDonationWidget() {
+        val url = profile.donationWidgetUrl.trim()
+        if (url.isBlank()) {
+            b.wvDonationWidget.visibility = View.GONE
+            return
+        }
+        b.wvDonationWidget.apply {
+            setBackgroundColor(Color.TRANSPARENT)
+            settings.javaScriptEnabled = true
+            settings.domStorageEnabled = true
+            settings.mediaPlaybackRequiresUserGesture = false
+            webViewClient = WebViewClient()
+            setOnTouchListener { _, _ -> false }
+            visibility = View.VISIBLE
+            loadUrl(url)
+        }
+    }
+
+    private fun triggerDonationAlert(author: String, amount: String, message: String) {
+        alertHideJob?.cancel()
+        b.tvAlertTitle.text = "💰 $author • $amount"
+        b.tvAlertMessage.text = message.ifBlank { "Спасибо за поддержку стрима!" }
+        b.donationAlertBanner.visibility = View.VISIBLE
+        b.donationAlertBanner.alpha = 0f
+        b.donationAlertBanner.animate().alpha(1f).setDuration(300).start()
+
+        // Play notification chime
+        runCatching {
+            val tg = ToneGenerator(AudioManager.STREAM_MUSIC, 85)
+            tg.startTone(ToneGenerator.TONE_PROP_BEEP2, 350)
+        }
+
+        // Burn donation text into live RTMP stream via OpenGL
+        rtmpCamera?.let { cam ->
+            if (cam.isOnPreview) {
+                runCatching {
+                    val alertGl = TextObjectFilterRender()
+                    cam.glInterface.addFilter(alertGl)
+                    alertGl.setText("$author ($amount): ${message.take(48)}", 22f, Color.YELLOW)
+                    alertGl.setDefaultScale(cam.streamWidth, cam.streamHeight)
+                    alertGl.setPosition(TranslateTo.TOP)
+                }
+            }
+        }
+
+        // Speak donation message via TTS in detected language (RU / UK / EN)
+        if (profile.ttsAlertsEnabled && ttsReady) {
+            val lang = detectSpeechLocale(message.ifBlank { author }).language
+            val sentWord = when (lang) {
+                "uk" -> "надіслав"
+                "en" -> "sent"
+                else -> "отправил"
+            }
+            val spoken = "$author $sentWord $amount. $message"
+            speakWithDetectedLanguage(spoken, message.ifBlank { author }, "donate_${System.currentTimeMillis()}")
+        }
+
+        alertHideJob = lifecycleScope.launch {
+            delay(8000L)
+            b.donationAlertBanner.animate().alpha(0f).setDuration(350).withEndAction {
+                b.donationAlertBanner.visibility = View.GONE
+            }.start()
+            // Restore normal filter + watermark without temporary donation text
+            applyFilter(currentFilterIdx)
+        }
+    }
+
+    private fun setupChatOverlay() {
+        chatAdapter = LiveChatAdapter()
+        b.rvStreamChat.layoutManager = LinearLayoutManager(this).apply { stackFromEnd = true }
+        b.rvStreamChat.adapter = chatAdapter
+        b.tvChatHeader.setOnClickListener {
+            profile = profile.copy(chatTtsEnabled = !profile.chatTtsEnabled)
+            MotoTubeApp.instance.store.saveStreamProfile(profile)
+            if (!profile.chatTtsEnabled) {
+                synchronized(chatTtsQueue) { chatTtsQueue.clear() }
+                tts?.stop()
+                isTtsSpeaking = false
+            }
+            updateChatHeaderLabel()
+            Toast.makeText(
+                this,
+                if (profile.chatTtsEnabled) "🔊 Озвучка чата ВКЛ (ждёт тишины или 5с)" else "🔇 Озвучка чата ВЫКЛ",
+                Toast.LENGTH_SHORT
+            ).show()
+        }
+        updateChatHeaderLabel()
+        if (profile.chatVideoId.isNotBlank()) {
+            connectLiveChat(profile.chatVideoId)
+        }
+    }
+
+    private fun updateChatHeaderLabel() {
+        val ttsTag = if (profile.chatTtsEnabled) "🔊 TTS" else "🔇 TTS"
+        b.tvChatHeader.text = "● Чат YouTube Live  •  $ttsTag"
+    }
+
+    private fun setupControls() {
+        b.btnStreamClose.setOnClickListener {
+            if (rtmpCamera?.isStreaming == true) {
+                AlertDialog.Builder(this)
+                    .setTitle("Завершить эфир?")
+                    .setMessage("Трансляция сейчас активна. Остановить стрим и выйти?")
+                    .setPositiveButton("Завершить") { _, _ ->
+                        stopBroadcast()
+                        finish()
+                    }
+                    .setNegativeButton("Остаться", null)
+                    .show()
+            } else {
+                finish()
+            }
+        }
+
+        b.btnGoLive.setOnClickListener {
+            val cam = rtmpCamera
+            if (cam == null) {
+                requestRequiredPermissions()
+                return@setOnClickListener
+            }
+            if (isTestStreaming) {
+                Toast.makeText(this, "Сначала остановите тестовый стрим", Toast.LENGTH_SHORT).show()
+                return@setOnClickListener
+            }
+            if (cam.isStreaming) {
+                stopBroadcast()
+            } else {
+                startBroadcast()
+            }
+        }
+
+        b.btnTestStream.setOnClickListener {
+            if (isTestStreaming) {
+                stopTestStream()
+            } else {
+                startTestStream()
+            }
+        }
+
+        b.btnSwitchCam.setOnClickListener {
+            cameraExecutor.execute {
+                runCatching {
+                    rtmpCamera?.switchCamera()
+                    isTorchOn = false
+                }.onFailure {
+                    runOnUiThread {
+                        Toast.makeText(this, "Не удалось переключить камеру", Toast.LENGTH_SHORT).show()
+                    }
+                }
+            }
+        }
+
+        b.btnFlash.setOnClickListener {
+            val cam = rtmpCamera ?: return@setOnClickListener
+            runCatching {
+                if (isTorchOn) {
+                    cam.disableLantern()
+                    isTorchOn = false
+                } else {
+                    cam.enableLantern()
+                    isTorchOn = true
+                }
+            }.onFailure {
+                Toast.makeText(this, "Фонарик недоступен для этой камеры", Toast.LENGTH_SHORT).show()
+            }
+        }
+
+        b.btnMuteMic.setOnClickListener {
+            val cam = rtmpCamera ?: return@setOnClickListener
+            isMicMuted = !isMicMuted
+            if (isMicMuted) {
+                cam.disableAudio()
+                b.btnMuteMic.setImageResource(R.drawable.ic_mic_off)
+            } else {
+                cam.enableAudio()
+                b.btnMuteMic.setImageResource(R.drawable.ic_mic)
+            }
+        }
+
+        b.btnTheme.setOnClickListener { showThemeDialog() }
+        b.btnFilter.setOnClickListener { showFilterDialog() }
+        b.btnOverlayText.setOnClickListener { showWatermarkDialog() }
+
+        b.btnBrb.setOnClickListener {
+            val cam = rtmpCamera ?: return@setOnClickListener
+            isBrbMode = !isBrbMode
+            b.brbOverlay.visibility = if (isBrbMode) View.VISIBLE else View.GONE
+            if (isBrbMode) {
+                cam.disableAudio()
+                runCatching { cam.glInterface.setFilter(BlackFilterRender()) }
+                Toast.makeText(this, "Режим паузы (BRB): видео и звук скрыты", Toast.LENGTH_SHORT).show()
+            } else {
+                if (!isMicMuted) cam.enableAudio()
+                applyFilter(currentFilterIdx)
+            }
+        }
+
+        b.btnRecord.setOnClickListener { toggleLocalRecording() }
+
+        b.btnScreenMode.setOnClickListener {
+            if (ScreenStreamService.isStreamingScreen) {
+                startService(Intent(this, ScreenStreamService::class.java).apply {
+                    action = ScreenStreamService.ACTION_STOP
+                })
+                Toast.makeText(this, "Стрим экрана остановлен", Toast.LENGTH_SHORT).show()
+                updateScreenModeButton()
+            } else {
+                if (rtmpCamera?.isStreaming == true) {
+                    Toast.makeText(this, "Сначала остановите стрим камеры", Toast.LENGTH_SHORT).show()
+                    return@setOnClickListener
+                }
+                val mpm = getSystemService(Context.MEDIA_PROJECTION_SERVICE) as MediaProjectionManager
+                screenCaptureLauncher.launch(mpm.createScreenCaptureIntent())
+            }
+        }
+
+        b.btnStreamChat.setOnClickListener {
+            if (b.chatOverlayPanel.visibility == View.VISIBLE) {
+                b.chatOverlayPanel.visibility = View.GONE
+            } else {
+                if (profile.chatVideoId.isBlank()) {
+                    showChatConnectDialog()
+                } else {
+                    b.chatOverlayPanel.visibility = View.VISIBLE
+                }
+            }
+        }
+
+        b.btnStreamSettings.setOnClickListener { showSettingsDialog() }
+    }
+
+    private fun buildFullRtmpUrl(): String? {
+        val base = profile.rtmpUrl.trim().trimEnd('/')
+        val key = profile.streamKey.trim()
+        if (base.isBlank() || key.isBlank()) return null
+        return "$base/$key"
+    }
+
+    private fun startBroadcast() {
+        val cam = rtmpCamera ?: return
+        val fullUrl = buildFullRtmpUrl()
+        if (fullUrl == null) {
+            Toast.makeText(this, "Укажите RTMP URL и ключ трансляции YouTube", Toast.LENGTH_LONG).show()
+            showSettingsDialog()
+            return
+        }
+
+        val rotation = CameraHelper.getCameraOrientation(this)
+        cam.setTimestampMode(TimestampMode.BUFFER, TimestampMode.BUFFER)
+        val audioOk = cam.prepareAudio(
+            MediaRecorder.AudioSource.VOICE_RECOGNITION,
+            profile.audioBitrateKbps * 1024,
+            44100,
+            true,
+            false,
+            false
+        )
+        val videoOk = cam.prepareVideo(
+            profile.width,
+            profile.height,
+            profile.fps,
+            profile.videoBitrateKbps * 1024,
+            rotation
+        )
+
+        if (!audioOk || !videoOk) {
+            Toast.makeText(
+                this,
+                "Кодек не поддерживает ${profile.width}x${profile.height}@${profile.fps}fps. Снизьте качество.",
+                Toast.LENGTH_LONG
+            ).show()
+            return
+        }
+
+        if (isMicMuted) cam.disableAudio() else cam.enableAudio()
+        attachSpeechDetector(cam)
+
+        bitrateAdapter = if (profile.adaptiveBitrate) {
+            BitrateAdapter { newBitrate ->
+                cam.setVideoBitrateOnFly(newBitrate)
+            }.apply {
+                setMaxBitrate(profile.videoBitrateKbps * 1024)
+            }
+        } else null
+
+        reconnectAttempts = 0
+        b.tvLiveStatus.text = "● ПОДКЛЮЧЕНИЕ…"
+        b.tvLiveStatus.setTextColor(ContextCompat.getColor(this, R.color.warn_amber))
+        b.btnGoLive.text = "СТОП"
+        cam.startStream(fullUrl)
+    }
+
+    private fun stopBroadcast() {
+        val cam = rtmpCamera ?: return
+        if (cam.isStreaming) {
+            cam.stopStream()
+        }
+        streamStartElapsedMs = 0L
+        currentBitrateKbps = 0L
+        b.tvLiveStatus.text = "● ОФЛАЙН"
+        b.tvLiveStatus.setTextColor(ContextCompat.getColor(this, R.color.text_secondary))
+        b.tvTimer.text = "00:00:00"
+        b.btnGoLive.text = "● В ЭФИР"
+    }
+
+    private fun startTestStream() {
+        val cam = rtmpCamera
+        if (cam == null) {
+            requestRequiredPermissions()
+            return
+        }
+        if (cam.isStreaming) {
+            Toast.makeText(this, "Нельзя запустить тест во время реального эфира", Toast.LENGTH_SHORT).show()
+            return
+        }
+        val testFile = File(cacheDir, "test_stream.mp4")
+        if (testFile.exists()) testFile.delete()
+        lastTestFile = testFile
+
+        val rotation = CameraHelper.getCameraOrientation(this)
+        cam.setTimestampMode(TimestampMode.BUFFER, TimestampMode.BUFFER)
+        val audioOk = cam.prepareAudio(
+            MediaRecorder.AudioSource.VOICE_RECOGNITION,
+            profile.audioBitrateKbps * 1024,
+            44100,
+            true,
+            false,
+            false
+        )
+        val videoOk = cam.prepareVideo(
+            profile.width,
+            profile.height,
+            profile.fps,
+            profile.videoBitrateKbps * 1024,
+            rotation
+        )
+        if (!audioOk || !videoOk) {
+            Toast.makeText(this, "Кодек не поддерживает выбранные параметры", Toast.LENGTH_LONG).show()
+            return
+        }
+        if (isMicMuted) cam.disableAudio() else cam.enableAudio()
+        attachSpeechDetector(cam)
+
+        runCatching {
+            cam.startRecord(testFile.absolutePath)
+            isTestStreaming = true
+            streamStartElapsedMs = SystemClock.elapsedRealtime()
+            b.tvLiveStatus.text = "● ТЕСТ ЭФИРА"
+            b.tvLiveStatus.setTextColor(ContextCompat.getColor(this, R.color.warn_amber))
+            b.btnTestStream.text = "СТОП"
+            b.btnTestStream.setTextColor(ContextCompat.getColor(this, R.color.accent_red))
+            Toast.makeText(this, "Тестовый стрим запущен (без выхода на YouTube)", Toast.LENGTH_SHORT).show()
+        }.onFailure { err ->
+            Toast.makeText(this, "Ошибка запуска теста: ${err.message}", Toast.LENGTH_LONG).show()
+        }
+    }
+
+    private fun stopTestStream() {
+        val cam = rtmpCamera
+        runCatching {
+            if (cam?.isRecording == true) cam.stopRecord()
+        }
+        isTestStreaming = false
+        streamStartElapsedMs = 0L
+        b.tvLiveStatus.text = "● ОФЛАЙН"
+        b.tvLiveStatus.setTextColor(ContextCompat.getColor(this, R.color.text_secondary))
+        b.tvTimer.text = "00:00:00"
+        b.btnTestStream.text = "ТЕСТ"
+        b.btnTestStream.setTextColor(ContextCompat.getColor(this, R.color.warn_amber))
+
+        val file = lastTestFile
+        if (file != null && file.exists() && file.length() > 1024) {
+            AlertDialog.Builder(this)
+                .setTitle("Тестовый стрим завершён")
+                .setMessage("Записано ${file.length() / 1024} КБ (видео + звук с тем же кодеком H.264/AAC, что и в эфире). Посмотреть и послушать запись прямо сейчас?")
+                .setPositiveButton("▶ Смотреть и слушать") { _, _ ->
+                    startActivity(Intent(this, PlayerActivity::class.java).apply {
+                        putExtra("localFilePath", file.absolutePath)
+                        putExtra("title", "Тестовый стрим (${profile.height}p@${profile.fps}fps)")
+                    })
+                }
+                .setNegativeButton("Закрыть", null)
+                .show()
+        } else {
+            Toast.makeText(this, "Тест остановлен", Toast.LENGTH_SHORT).show()
+        }
+    }
+
+    private fun toggleLocalRecording() {
+        val cam = rtmpCamera ?: return
+        if (cam.isRecording) {
+            cam.stopRecord()
+            Toast.makeText(this, "Запись сохранена в Movies/MotoTube", Toast.LENGTH_LONG).show()
+            b.btnRecord.alpha = 1.0f
+            return
+        }
+
+        val dir = File(
+            getExternalFilesDir(Environment.DIRECTORY_MOVIES) ?: filesDir,
+            "MotoTube"
+        )
+        if (!dir.exists()) dir.mkdirs()
+        val stamp = SimpleDateFormat("yyyyMMdd_HHmmss", Locale.US).format(Date())
+        val outFile = File(dir, "stream_$stamp.mp4")
+
+        runCatching {
+            if (!cam.isStreaming) {
+                val rotation = CameraHelper.getCameraOrientation(this)
+                if (!cam.prepareAudio(MediaRecorder.AudioSource.VOICE_RECOGNITION, profile.audioBitrateKbps * 1024, 44100, true, false, false) ||
+                    !cam.prepareVideo(profile.width, profile.height, profile.fps, profile.videoBitrateKbps * 1024, rotation)
+                ) {
+                    Toast.makeText(this, "Не удалось подготовить запись", Toast.LENGTH_SHORT).show()
+                    return
+                }
+            }
+            cam.startRecord(outFile.absolutePath)
+            b.btnRecord.alpha = 0.5f
+            Toast.makeText(this, "Идёт локальная запись MP4…", Toast.LENGTH_SHORT).show()
+        }.onFailure {
+            Toast.makeText(this, "Ошибка записи: ${it.message}", Toast.LENGTH_SHORT).show()
+        }
+    }
+
+    private fun showFilterDialog() {
+        AlertDialog.Builder(this)
+            .setTitle("Видеофильтр камеры")
+            .setSingleChoiceItems(filterNames, currentFilterIdx) { d, which ->
+                currentFilterIdx = which
+                applyFilter(which)
+                d.dismiss()
+            }
+            .show()
+    }
+
+    private fun showThemeDialog() {
+        val themes = StreamOverlayTheme.entries
+        val labels = themes.map { it.titleRu }.toTypedArray()
+        val checkedIdx = themes.indexOf(currentTheme).coerceAtLeast(0)
+        val gamesLabel = if (profile.interactiveGamesEnabled) "🎮 Игры: ВКЛ ✓" else "🎮 Игры: ВЫКЛ"
+        AlertDialog.Builder(this)
+            .setTitle("Темы и Игры со зрителями")
+            .setSingleChoiceItems(labels, checkedIdx) { d, which ->
+                val chosen = themes[which]
+                currentTheme = chosen
+                profile = profile.copy(overlayThemeId = chosen.id)
+                MotoTubeApp.instance.store.saveStreamProfile(profile)
+                applyFilter(currentFilterIdx)
+                Toast.makeText(
+                    this,
+                    if (chosen == StreamOverlayTheme.NONE) "Оформление отключено" else "Тема: ${chosen.titleRu}",
+                    Toast.LENGTH_SHORT
+                ).show()
+                d.dismiss()
+            }
+            .setPositiveButton(gamesLabel) { _, _ ->
+                profile = profile.copy(interactiveGamesEnabled = !profile.interactiveGamesEnabled)
+                MotoTubeApp.instance.store.saveStreamProfile(profile)
+                applyFilter(currentFilterIdx)
+                Toast.makeText(
+                    this,
+                    if (profile.interactiveGamesEnabled)
+                        "🎮 Игры ВКЛ: лайки и слова «снег/снежок/сердце/помидор/огонь» в чате!"
+                    else
+                        "🎮 Интерактивные игры ВЫКЛ",
+                    Toast.LENGTH_LONG
+                ).show()
+            }
+            .setNeutralButton("❄️ Тест снежка") { _, _ ->
+                if (!profile.interactiveGamesEnabled) {
+                    profile = profile.copy(interactiveGamesEnabled = true)
+                    MotoTubeApp.instance.store.saveStreamProfile(profile)
+                    applyFilter(currentFilterIdx)
+                }
+                triggerInteractiveGameEffect(InteractiveEffectType.HEART_SNOWBALL, "Зритель")
+            }
+            .setNegativeButton("Закрыть", null)
+            .show()
+    }
+
+    private fun triggerInteractiveGameEffect(type: InteractiveEffectType, sender: String) {
+        if (!profile.interactiveGamesEnabled || isBrbMode) return
+        if (themeRenderer == null || themeFilter == null) {
+            applyFilter(currentFilterIdx)
+        }
+        themeRenderer?.launchInteractiveEffect(type, sender)
+    }
+
+    private fun handleInteractiveChatTrigger(msg: LiveChatMessage) {
+        if (!profile.interactiveGamesEnabled) return
+        val lower = msg.message.lowercase(Locale.ROOT)
+        val author = msg.author.ifBlank { "Зритель" }
+        when {
+            lower.contains("снеж") || lower.contains("снег") ||
+                lower.contains("сніж") || lower.contains("сніг") ||
+                lower.contains("snow") || lower.contains("❄") -> {
+                triggerInteractiveGameEffect(InteractiveEffectType.SNOWBALL, author)
+            }
+            lower.contains("лайк") || lower.contains("сердц") || lower.contains("сердеч") ||
+                lower.contains("like") || lower.contains("love") ||
+                lower.contains("❤") || lower.contains("♥") || lower.contains("💖") || lower.contains("💗") -> {
+                triggerInteractiveGameEffect(InteractiveEffectType.HEART_SNOWBALL, author)
+            }
+            lower.contains("помидор") || lower.contains("томат") ||
+                lower.contains("tomato") || lower.contains("🍅") -> {
+                triggerInteractiveGameEffect(InteractiveEffectType.TOMATO, author)
+            }
+            lower.contains("огон") || lower.contains("вогон") ||
+                lower.contains("fire") || lower.contains("🔥") -> {
+                triggerInteractiveGameEffect(InteractiveEffectType.FIRE_BURST, author)
+            }
+        }
+    }
+
+    private fun startLikePolling(videoId: String) {
+        likePollJob?.cancel()
+        lastKnownLikes = -1L
+        likePollJob = lifecycleScope.launch {
+            while (isActive) {
+                if (profile.interactiveGamesEnabled) {
+                    val likes = runCatching { MotoTubeApp.instance.api.fetchLikeCount(videoId) }.getOrNull()
+                    if (likes != null && likes >= 0L) {
+                        if (lastKnownLikes >= 0L && likes > lastKnownLikes) {
+                            val delta = (likes - lastKnownLikes).coerceAtMost(5L).toInt()
+                            repeat(delta) {
+                                triggerInteractiveGameEffect(InteractiveEffectType.HEART_SNOWBALL, "Новый лайк!")
+                                delay(420L)
+                            }
+                        }
+                        lastKnownLikes = likes
+                    }
+                }
+                delay(9000L)
+            }
+        }
+    }
+
+    private fun startThemeOverlayIfNeeded() {
+        themeAnimJob?.cancel()
+        motionDetectJob?.cancel()
+        prevMotionGrid = null
+        themeRenderer?.release()
+        themeRenderer = null
+        themeFilter = null
+
+        val cam = rtmpCamera ?: return
+        val theme = currentTheme
+        val needOverlay = (theme != StreamOverlayTheme.NONE || profile.interactiveGamesEnabled) && !isBrbMode
+        b.btnTheme.alpha = if (needOverlay) 1.0f else 0.65f
+        if (!needOverlay) return
+
+        runCatching {
+            val imgFilter = ImageObjectFilterRender()
+            cam.glInterface.addFilter(imgFilter)
+            imgFilter.setScale(100f, 100f)
+            imgFilter.setPosition(0f, 0f)
+            themeFilter = imgFilter
+
+            val rw = if (profile.landscape) 640 else 360
+            val rh = if (profile.landscape) 360 else 640
+            val renderer = StreamThemeRenderer(rw, rh)
+            themeRenderer = renderer
+
+            // Draw initial frame immediately
+            imgFilter.setImage(renderer.renderFrame(theme))
+
+            themeAnimJob = lifecycleScope.launch(Dispatchers.Default) {
+                var renderedEmptyAfterEffects = false
+                while (isActive && currentTheme == theme && !isBrbMode) {
+                    val active = theme.isAnimated || renderer.hasActiveInteractiveEffects()
+                    if (active) {
+                        renderedEmptyAfterEffects = false
+                        delay(80L) // ~12.5 FPS smooth animation
+                        val bmp = runCatching { renderer.renderFrame(theme) }.getOrNull() ?: continue
+                        runCatching { imgFilter.setImage(bmp) }
+                    } else {
+                        if (!renderedEmptyAfterEffects) {
+                            renderedEmptyAfterEffects = true
+                            val bmp = runCatching { renderer.renderFrame(theme) }.getOrNull()
+                            if (bmp != null) runCatching { imgFilter.setImage(bmp) }
+                        }
+                        delay(180L)
+                    }
+                }
+            }
+
+            if (theme == StreamOverlayTheme.NEW_YEAR_INTERACTIVE_DRIFT) {
+                startHandWaveDetector(cam, renderer)
+            }
+        }
+    }
+
+    private fun startHandWaveDetector(cam: RtmpCamera2, renderer: StreamThemeRenderer) {
+        motionDetectJob?.cancel()
+        prevMotionGrid = null
+        motionDetectJob = lifecycleScope.launch(Dispatchers.Default) {
+            delay(600L)
+            while (isActive && currentTheme == StreamOverlayTheme.NEW_YEAR_INTERACTIVE_DRIFT && !isBrbMode) {
+                delay(240L)
+                if (!cam.isOnPreview) continue
+                runCatching {
+                    cam.glInterface.takePhoto { bmp ->
+                        if (bmp == null) return@takePhoto
+                        try {
+                            val cols = 12
+                            val rows = 6 // Sample ONLY upper 45% of frame so snow drift at bottom doesn't trigger itself
+                            val curGrid = IntArray(cols * rows)
+                            val w = bmp.width
+                            val h = bmp.height
+                            if (w > cols && h > rows * 2) {
+                                var idx = 0
+                                for (r in 0 until rows) {
+                                    val y = (h * 0.06f + (h * 0.39f) * (r / rows.toFloat())).toInt().coerceIn(0, h - 1)
+                                    for (c in 0 until cols) {
+                                        val x = (w * 0.1f + (w * 0.8f) * (c / cols.toFloat())).toInt().coerceIn(0, w - 1)
+                                        val px = bmp.getPixel(x, y)
+                                        // Fast luma approximation
+                                        curGrid[idx++] = ((px shr 16 and 0xFF) + (px shr 8 and 0xFF) + (px and 0xFF)) / 3
+                                    }
+                                }
+                                val prev = prevMotionGrid
+                                prevMotionGrid = curGrid
+                                if (prev != null && prev.size == curGrid.size) {
+                                    var totalDiff = 0
+                                    var changedCells = 0
+                                    for (i in curGrid.indices) {
+                                        val d = kotlin.math.abs(curGrid[i] - prev[i])
+                                        totalDiff += d
+                                        if (d > 24) changedCells++
+                                    }
+                                    val avgDiff = totalDiff / curGrid.size
+                                    // Hand wave across camera triggers broad motion in upper frame
+                                    if (avgDiff >= 15 && changedCells >= 12) {
+                                        renderer.onHandWave(1f)
+                                    }
+                                }
+                            }
+                        } finally {
+                            if (!bmp.isRecycled) bmp.recycle()
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    private fun applyFilter(idx: Int) {
+        val cam = rtmpCamera ?: return
+        runCatching {
+            // Clear ALL previous filters/themes/overlays so old themes never get stuck!
+            cam.glInterface.clearFilters()
+            val filter = when (idx) {
+                1 -> BeautyFilterRender()
+                2 -> SharpnessFilterRender()
+                3 -> GreyScaleFilterRender()
+                4 -> SepiaFilterRender()
+                5 -> ContrastFilterRender()
+                6 -> TemperatureFilterRender()
+                else -> NoFilterRender()
+            }
+            if (idx > 0) {
+                cam.glInterface.addFilter(filter)
+            }
+            startThemeOverlayIfNeeded()
+            applyWatermarkIfNeeded()
+        }
+    }
+
+    private fun showWatermarkDialog() {
+        val et = EditText(this).apply {
+            hint = "Например: LIVE • @MyChannel"
+            setText(profile.watermarkText)
+            setTextColor(Color.WHITE)
+            setHintTextColor(Color.GRAY)
+            setPadding(40, 30, 40, 30)
+        }
+        AlertDialog.Builder(this)
+            .setTitle("Текст / Водяной знак на стриме")
+            .setView(et)
+            .setPositiveButton("Применить") { _, _ ->
+                profile = profile.copy(watermarkText = et.text.toString().trim())
+                MotoTubeApp.instance.store.saveStreamProfile(profile)
+                applyWatermarkIfNeeded()
+            }
+            .setNeutralButton("Убрать") { _, _ ->
+                profile = profile.copy(watermarkText = "")
+                MotoTubeApp.instance.store.saveStreamProfile(profile)
+                applyFilter(currentFilterIdx)
+            }
+            .setNegativeButton("Отмена", null)
+            .show()
+    }
+
+    private fun applyWatermarkIfNeeded() {
+        val cam = rtmpCamera ?: return
+        val text = profile.watermarkText
+        if (text.isBlank()) return
+        runCatching {
+            val textFilter = TextObjectFilterRender()
+            cam.glInterface.addFilter(textFilter)
+            textFilter.setText(text, 24f, Color.WHITE)
+            textFilter.setDefaultScale(cam.streamWidth, cam.streamHeight)
+            textFilter.setPosition(TranslateTo.TOP_LEFT)
+        }
+    }
+
+    private fun showChatConnectDialog() {
+        val et = EditText(this).apply {
+            hint = "Ссылка или ID эфира YouTube"
+            setText(profile.chatVideoId)
+            setTextColor(Color.WHITE)
+            setHintTextColor(Color.GRAY)
+            setPadding(40, 30, 40, 30)
+        }
+        AlertDialog.Builder(this)
+            .setTitle("Подключить Live-чат YouTube")
+            .setMessage("Вставьте ссылку на ваш прямой эфир или 11-значный Video ID:")
+            .setView(et)
+            .setPositiveButton("Подключить") { _, _ ->
+                val raw = et.text.toString().trim()
+                val vid = YouTubeApi.extractVideoId(raw)
+                if (vid != null) {
+                    profile = profile.copy(chatVideoId = vid)
+                    MotoTubeApp.instance.store.saveStreamProfile(profile)
+                    b.chatOverlayPanel.visibility = View.VISIBLE
+                    connectLiveChat(vid)
+                } else {
+                    Toast.makeText(this, "Некорректная ссылка или ID видео", Toast.LENGTH_SHORT).show()
+                }
+            }
+            .setNegativeButton("Отмена", null)
+            .show()
+    }
+
+    private fun connectLiveChat(videoId: String) {
+        chatJob?.cancel()
+        startLikePolling(videoId)
+        chatAdapter.clear()
+        b.tvChatHeader.text = "● Подключение чата ($videoId)…"
+        chatJob = lifecycleScope.launch {
+            val next = runCatching { MotoTubeApp.instance.api.fetchNextData(videoId) }.getOrNull()
+            var cont = next?.liveChatContinuation
+            if (cont.isNullOrBlank()) {
+                b.tvChatHeader.text = "● Чат недоступен для $videoId"
+                return@launch
+            }
+            updateChatHeaderLabel()
+            var isFirstBatch = true
+            while (isActive && !cont.isNullOrBlank()) {
+                val page = runCatching { MotoTubeApp.instance.api.fetchLiveChat(cont!!) }.getOrNull()
+                if (page == null) {
+                    delay(4000L)
+                    continue
+                }
+                if (page.messages.isNotEmpty()) {
+                    chatAdapter.addMessages(page.messages)
+                    b.rvStreamChat.scrollToPosition((chatAdapter.itemCount - 1).coerceAtLeast(0))
+                    if (isFirstBatch) {
+                        // Mark existing chat history as already seen so we only speak new live messages
+                        page.messages.forEach {
+                            spokenChatIds.add(it.id)
+                            if (it.isSuperChat) alertedIds.add(it.id)
+                        }
+                    } else {
+                        page.messages.forEach { m ->
+                            if (m.isSuperChat && alertedIds.add(m.id)) {
+                                triggerDonationAlert(m.author, m.superChatAmount, m.message)
+                                repeat(3) {
+                                    triggerInteractiveGameEffect(InteractiveEffectType.HEART_SNOWBALL, m.author)
+                                }
+                            } else if (!m.isSuperChat) {
+                                handleInteractiveChatTrigger(m)
+                                enqueueChatForTts(m)
+                            }
+                        }
+                    }
+                }
+                isFirstBatch = false
+                cont = page.nextContinuation
+                delay(page.pollDelayMs)
+            }
+        }
+    }
+
+    private fun showSettingsDialog() {
+        val db = DialogStreamSettingsBinding.inflate(LayoutInflater.from(this))
+        db.etRtmpUrl.setText(profile.rtmpUrl)
+        db.etStreamKey.setText(profile.streamKey)
+        db.etChatVideoId.setText(profile.chatVideoId)
+
+        db.btnPresetPrimary.setOnClickListener { db.etRtmpUrl.setText(LocalStore.DEFAULT_YT_RTMPS) }
+        db.btnPresetBackup.setOnClickListener { db.etRtmpUrl.setText(LocalStore.BACKUP_YT_RTMPS) }
+        db.btnOpenYtStudio.setOnClickListener {
+            startActivity(Intent(this, GoogleLoginActivity::class.java).apply {
+                putExtra("url", "https://studio.youtube.com/channel/UC/livestreaming")
+                putExtra("title", "YouTube Studio Live")
+            })
+        }
+
+        val resOptions = listOf(
+            "360p (640x360)" to (640 to 360),
+            "480p (854x480)" to (854 to 480),
+            "720p HD (1280x720)" to (1280 to 720),
+            "1080p FullHD (1920x1080)" to (1920 to 1080)
+        )
+        db.spResolution.adapter = ArrayAdapter(
+            this, android.R.layout.simple_spinner_dropdown_item, resOptions.map { it.first }
+        )
+        val resIdx = resOptions.indexOfFirst { it.second.second == profile.height }.coerceAtLeast(0)
+        db.spResolution.setSelection(resIdx)
+
+        val fpsOptions = listOf(24, 30, 60)
+        db.spFps.adapter = ArrayAdapter(
+            this, android.R.layout.simple_spinner_dropdown_item, fpsOptions.map { "$it FPS" }
+        )
+        db.spFps.setSelection(fpsOptions.indexOf(profile.fps).coerceAtLeast(1))
+
+        val audioOptions = listOf(64, 128, 192)
+        db.spAudioBitrate.adapter = ArrayAdapter(
+            this, android.R.layout.simple_spinner_dropdown_item, audioOptions.map { "$it kbps AAC" }
+        )
+        db.spAudioBitrate.setSelection(audioOptions.indexOf(profile.audioBitrateKbps).coerceAtLeast(1))
+
+        // Bitrate 500..8000 kbps in 500 kbps steps (0..15)
+        val brStep = ((profile.videoBitrateKbps - 500) / 500).coerceIn(0, 15)
+        db.sbBitrate.progress = brStep
+        db.tvBitrateLabel.text = "Битрейт видео: ${500 + brStep * 500} kbps"
+        db.sbBitrate.setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
+            override fun onProgressChanged(sb: SeekBar?, p: Int, fromUser: Boolean) {
+                db.tvBitrateLabel.text = "Битрейт видео: ${500 + p * 500} kbps"
+            }
+            override fun onStartTrackingTouch(sb: SeekBar?) {}
+            override fun onStopTrackingTouch(sb: SeekBar?) {}
+        })
+
+        db.cbAbr.isChecked = profile.adaptiveBitrate
+        db.cbLandscape.isChecked = profile.landscape
+        db.etDonationUrl.setText(profile.donationWidgetUrl)
+        db.cbTtsAlerts.isChecked = profile.ttsAlertsEnabled
+        db.cbChatTts.isChecked = profile.chatTtsEnabled
+
+        val dialog = AlertDialog.Builder(this)
+            .setTitle("Настройки онлайн-стрима")
+            .setView(db.root)
+            .setPositiveButton("Сохранить") { _, _ ->
+                val chosenRes = resOptions[db.spResolution.selectedItemPosition].second
+                val chatIdRaw = db.etChatVideoId.text.toString().trim()
+                val parsedChatId = if (chatIdRaw.isBlank()) "" else (YouTubeApi.extractVideoId(chatIdRaw) ?: chatIdRaw)
+                val oldLandscape = profile.landscape
+
+                profile = profile.copy(
+                    rtmpUrl = db.etRtmpUrl.text.toString().trim().ifBlank { LocalStore.DEFAULT_YT_RTMPS },
+                    streamKey = db.etStreamKey.text.toString().trim(),
+                    width = chosenRes.first,
+                    height = chosenRes.second,
+                    fps = fpsOptions[db.spFps.selectedItemPosition],
+                    videoBitrateKbps = 500 + db.sbBitrate.progress * 500,
+                    audioBitrateKbps = audioOptions[db.spAudioBitrate.selectedItemPosition],
+                    adaptiveBitrate = db.cbAbr.isChecked,
+                    landscape = db.cbLandscape.isChecked,
+                    chatVideoId = parsedChatId,
+                    donationWidgetUrl = db.etDonationUrl.text.toString().trim(),
+                    ttsAlertsEnabled = db.cbTtsAlerts.isChecked,
+                    chatTtsEnabled = db.cbChatTts.isChecked
+                )
+                MotoTubeApp.instance.store.saveStreamProfile(profile)
+                setupDonationWidget()
+                updateChatHeaderLabel()
+
+                if (oldLandscape != profile.landscape) {
+                    applyOrientation()
+                }
+                if (parsedChatId.isNotBlank()) {
+                    b.chatOverlayPanel.visibility = View.VISIBLE
+                    connectLiveChat(parsedChatId)
+                }
+                Toast.makeText(this, "Настройки стрима сохранены", Toast.LENGTH_SHORT).show()
+            }
+            .setNegativeButton("Отмена", null)
+            .create()
+
+        db.btnTestChatTts.setOnClickListener {
+            dialog.dismiss()
+            val samples = listOf(
+                Triple("AlexGamer", "Привет! Отличный стрим, звук и картинка супер!", "EN nick + RU text"),
+                Triple("MaxStream", "Привіт! Чудовий стрім, звук і картинка просто супер!", "EN nick + UK text"),
+                Triple("Alex", "Hello! Great live stream, awesome video and audio quality!", "EN nick + EN text")
+            )
+            val (author, text, langTag) = samples[testChatLangIdx % samples.size]
+            testChatLangIdx++
+            val testMsg = LiveChatMessage(
+                id = "test_chat_${System.currentTimeMillis()}",
+                author = author,
+                message = text
+            )
+            b.chatOverlayPanel.visibility = View.VISIBLE
+            chatAdapter.addMessages(listOf(testMsg))
+            b.rvStreamChat.scrollToPosition((chatAdapter.itemCount - 1).coerceAtLeast(0))
+            enqueueChatForTts(testMsg)
+            Toast.makeText(this, "Тест озвучки ($langTag)", Toast.LENGTH_SHORT).show()
+        }
+
+        db.btnTestAlert.setOnClickListener {
+            dialog.dismiss()
+            triggerDonationAlert("Алексей", "500 ₽", "Отличный стрим на Motorola moto e20!")
+        }
+        dialog.show()
+    }
+
+    private fun startTelemetryLoop() {
+        timerJob?.cancel()
+        timerJob = lifecycleScope.launch {
+            while (isActive) {
+                val batteryIntent = registerReceiver(null, IntentFilter(Intent.ACTION_BATTERY_CHANGED))
+                val level = batteryIntent?.getIntExtra(BatteryManager.EXTRA_LEVEL, -1) ?: -1
+                val tempTenths = batteryIntent?.getIntExtra(BatteryManager.EXTRA_TEMPERATURE, 0) ?: 0
+                val tempC = tempTenths / 10.0
+
+                val resTag = "${profile.height}p@${profile.fps}"
+                val micTag = if (isMicMuted) "🔇" else "🎤44k"
+                b.tvTelemetry.text = String.format(
+                    Locale.US,
+                    "%s • %d kbps • %s • %d%%",
+                    resTag, currentBitrateKbps, micTag, level
+                )
+
+                if (streamStartElapsedMs > 0L) {
+                    val sec = (SystemClock.elapsedRealtime() - streamStartElapsedMs) / 1000L
+                    val h = sec / 3600
+                    val m = (sec % 3600) / 60
+                    val s = sec % 60
+                    b.tvTimer.text = String.format(Locale.US, "%02d:%02d:%02d", h, m, s)
+                }
+                delay(1000L)
+            }
+        }
+    }
+
+    private fun updateScreenModeButton() {
+        b.btnScreenMode.alpha = if (ScreenStreamService.isStreamingScreen) 0.5f else 1.0f
+    }
+
+    // --- RootEncoder ConnectChecker ---
+    override fun onConnectionStarted(url: String) {}
+
+    override fun onConnectionSuccess() {
+        runOnUiThread {
+            reconnectAttempts = 0
+            streamStartElapsedMs = SystemClock.elapsedRealtime()
+            b.tvLiveStatus.text = "● В ЭФИРЕ"
+            b.tvLiveStatus.setTextColor(ContextCompat.getColor(this, R.color.accent_red))
+            b.btnGoLive.text = "СТОП"
+            Toast.makeText(this, "Трансляция запущена!", Toast.LENGTH_SHORT).show()
+        }
+    }
+
+    override fun onConnectionFailed(reason: String) {
+        runOnUiThread {
+            val cam = rtmpCamera
+            if (cam != null && reconnectAttempts < 5 && cam.streamClient.reTry(3000, reason, null)) {
+                reconnectAttempts++
+                b.tvLiveStatus.text = "● ПЕРЕПОДКЛ. ($reconnectAttempts/5)"
+                b.tvLiveStatus.setTextColor(ContextCompat.getColor(this, R.color.warn_amber))
+            } else {
+                stopBroadcast()
+                Toast.makeText(this, "Ошибка RTMP: $reason", Toast.LENGTH_LONG).show()
+            }
+        }
+    }
+
+    override fun onNewBitrate(bitrate: Long) {
+        currentBitrateKbps = bitrate / 1024L
+        bitrateAdapter?.adaptBitrate(bitrate)
+    }
+
+    override fun onDisconnect() {
+        runOnUiThread {
+            streamStartElapsedMs = 0L
+            currentBitrateKbps = 0L
+            b.tvLiveStatus.text = "● ОФЛАЙН"
+            b.tvLiveStatus.setTextColor(ContextCompat.getColor(this, R.color.text_secondary))
+            b.btnGoLive.text = "● В ЭФИР"
+        }
+    }
+
+    override fun onAuthError() {
+        runOnUiThread {
+            stopBroadcast()
+            Toast.makeText(this, "Ошибка авторизации RTMP (проверьте ключ)", Toast.LENGTH_LONG).show()
+        }
+    }
+
+    override fun onAuthSuccess() {}
+
+    // --- SurfaceHolder.Callback ---
+    override fun surfaceCreated(holder: SurfaceHolder) {
+        val camOk = ContextCompat.checkSelfPermission(this, Manifest.permission.CAMERA) ==
+            PackageManager.PERMISSION_GRANTED
+        if (camOk) {
+            openCameraAsync()
+        }
+    }
+
+    override fun surfaceChanged(holder: SurfaceHolder, format: Int, width: Int, height: Int) {
+        // Preview is already started once in surfaceCreated
+    }
+
+    override fun surfaceDestroyed(holder: SurfaceHolder) {
+        previewRequested = false
+        val cam = rtmpCamera ?: return
+        cameraExecutor.execute {
+            runCatching {
+                if (cam.isRecording) cam.stopRecord()
+                if (cam.isStreaming) cam.stopStream()
+                if (cam.isOnPreview) cam.stopPreview()
+            }
+        }
+    }
+
+    override fun onDestroy() {
+        timerJob?.cancel()
+        chatJob?.cancel()
+        likePollJob?.cancel()
+        chatTtsJob?.cancel()
+        alertHideJob?.cancel()
+        themeAnimJob?.cancel()
+        motionDetectJob?.cancel()
+        themeRenderer?.release()
+        tts?.stop()
+        tts?.shutdown()
+        b.wvDonationWidget.destroy()
+        cameraExecutor.shutdownNow()
+        super.onDestroy()
+    }
+
+    companion object {
+        private const val SPEECH_THRESHOLD = 2400
+        private const val SPEECH_SILENCE_MS = 1500L
+        private const val CHAT_TTS_WAIT_TIMEOUT_MS = 5000L
+
+        private val UKRAINIAN_MARKER_WORDS = setOf(
+            "що", "це", "але", "вже", "дуже", "треба", "дякую", "ласка",
+            "гарно", "гарний", "чудово", "також", "чому", "який", "яка",
+            "яке", "такий", "така", "таке", "десь", "хто", "хтось", "щось",
+            "трохи", "мабуть", "напевно", "добре", "файно", "смачного",
+            "будь", "нема", "мов", "аби", "адже", "бо", "чи", "ще"
+        )
+    }
+}
