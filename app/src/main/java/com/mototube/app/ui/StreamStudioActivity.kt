@@ -1083,8 +1083,8 @@ class StreamStudioActivity : AppCompatActivity(), ConnectChecker, SurfaceHolder.
             imgFilter.setPosition(0f, 0f)
             themeFilter = imgFilter
 
-            val rw = if (profile.landscape) 854 else 480
-            val rh = if (profile.landscape) 480 else 854
+            val rw = if (profile.landscape) 768 else 432
+            val rh = if (profile.landscape) 432 else 768
             val renderer = StreamThemeRenderer(rw, rh)
             themeRenderer = renderer
 
@@ -1099,7 +1099,7 @@ class StreamStudioActivity : AppCompatActivity(), ConnectChecker, SurfaceHolder.
                     val showBadgeNow = theme.isWinter && profile.interactiveGamesEnabled
                     if (active) {
                         renderedEmptyAfterEffects = false
-                        delay(85L) // Smooth ~12 FPS HD overlay with cached static layers & zero-copy double buffering
+                        delay(90L) // Smooth ~11 FPS HD overlay with cached static layers
                         val bmp = runCatching { renderer.renderFrame(theme, showBadgeNow) }.getOrNull() ?: continue
                         runCatching { imgFilter.setImage(bmp) }
                     } else {

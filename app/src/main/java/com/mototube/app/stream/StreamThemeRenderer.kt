@@ -95,14 +95,9 @@ class StreamThemeRenderer(
     // Scale factor relative to 480px minor axis so all graphics stay razor-sharp in portrait & landscape
     private val s: Float = minOf(width, height) / 480f
 
-    // Double-buffered ping-pong bitmaps eliminate per-frame Bitmap.copy() GC allocations
-    private val buffers: Array<Bitmap> = arrayOf(
-        Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888),
-        Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888)
-    )
-    private val canvases: Array<Canvas> = arrayOf(Canvas(buffers[0]), Canvas(buffers[1]))
-    private var bufIdx = 0
-    private var canvas: Canvas = canvases[0]
+    // Single persistent work bitmap (never passed directly to RootEncoder so it is never recycled)
+    private val workBitmap: Bitmap = Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888)
+    private val canvas: Canvas = Canvas(workBitmap)
 
     // Pre-rendered static layer cache per theme (zero per-frame cost for rich pine branches, ornaments, icicles, etc.)
     private var cachedStaticTheme: StreamOverlayTheme? = null
@@ -338,10 +333,7 @@ class StreamThemeRenderer(
 
     fun renderFrame(theme: StreamOverlayTheme, showSnowballPrompt: Boolean = theme.isWinter): Bitmap {
         tick++
-        bufIdx = bufIdx xor 1
-        val outBmp = buffers[bufIdx]
-        canvas = canvases[bufIdx]
-        outBmp.eraseColor(Color.TRANSPARENT)
+        workBitmap.eraseColor(Color.TRANSPARENT)
 
         when (theme) {
             StreamOverlayTheme.NONE -> Unit
@@ -358,7 +350,8 @@ class StreamThemeRenderer(
             drawWinterSnowballButtonBadge()
         }
         drawInteractiveEffects()
-        return outBmp
+        // Return a fresh immutable copy because RootEncoder's ImageObjectFilterRender recycles uploaded bitmaps
+        return workBitmap.copy(Bitmap.Config.ARGB_8888, false)
     }
 
     private fun getOrBuildStaticLayer(theme: StreamOverlayTheme, builder: (Canvas) -> Unit): Bitmap {
@@ -1436,8 +1429,6 @@ class StreamThemeRenderer(
         cachedStaticBitmap?.let { if (!it.isRecycled) it.recycle() }
         cachedStaticBitmap = null
         cachedStaticTheme = null
-        for (bmp in buffers) {
-            if (!bmp.isRecycled) bmp.recycle()
-        }
+        if (!workBitmap.isRecycled) workBitmap.recycle()
     }
 }
