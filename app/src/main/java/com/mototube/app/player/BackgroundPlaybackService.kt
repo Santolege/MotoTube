@@ -9,10 +9,13 @@ import android.content.Context
 import android.content.Intent
 import android.os.Build
 import android.os.IBinder
+import androidx.annotation.OptIn
 import androidx.core.app.NotificationCompat
 import androidx.media3.common.AudioAttributes
 import androidx.media3.common.C
 import androidx.media3.common.Player
+import androidx.media3.common.util.UnstableApi
+import androidx.media3.exoplayer.DefaultLoadControl
 import androidx.media3.exoplayer.ExoPlayer
 import com.mototube.app.R
 import com.mototube.app.ui.PlayerActivity
@@ -24,6 +27,7 @@ object PlayerHolder {
     var currentChannel: String = ""
     var backgroundEnabled: Boolean = true
 
+    @OptIn(UnstableApi::class)
     fun getOrCreate(context: Context): ExoPlayer {
         val existing = exo
         if (existing != null) return existing
@@ -31,7 +35,11 @@ object PlayerHolder {
             .setUsage(C.USAGE_MEDIA)
             .setContentType(C.AUDIO_CONTENT_TYPE_MOVIE)
             .build()
+        val loadControl = DefaultLoadControl.Builder()
+            .setBufferDurationsMs(15_000, 30_000, 600, 1_200)
+            .build()
         return ExoPlayer.Builder(context.applicationContext)
+            .setLoadControl(loadControl)
             .setAudioAttributes(audioAttrs, true)
             .setHandleAudioBecomingNoisy(true)
             .setWakeMode(C.WAKE_MODE_NETWORK)

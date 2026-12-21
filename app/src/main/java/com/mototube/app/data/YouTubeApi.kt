@@ -180,6 +180,8 @@ class YouTubeApi(private val appContext: Context, cacheDir: File) {
             put("clientName", "IOS")
             put("clientVersion", "20.10.4")
             put("deviceModel", "iPhone16,2")
+            put("osName", "iPhone")
+            put("osVersion", "18.3.2.22D82")
             put("hl", currentLang())
             put("gl", currentCountry())
             if (!visitorData.isNullOrBlank()) put("visitorData", visitorData)
@@ -190,8 +192,8 @@ class YouTubeApi(private val appContext: Context, cacheDir: File) {
         withContext(Dispatchers.IO) {
             val vd = cachedVisitorData
             val candidates = listOf(
+                Triple(iosContext(null), IOS_UA, "5" to "20.10.4"),
                 Triple(androidVrContext("1.60.19", null), ANDROID_VR_UA, "28" to "1.60.19"),
-                Triple(androidVrContext("1.65.10", vd), ANDROID_VR_165_UA, "28" to "1.65.10"),
                 Triple(iosContext(vd), IOS_UA, "5" to "20.10.4"),
                 Triple(androidContext(vd), ANDROID_UA, "3" to "20.10.38")
             )
