@@ -11,8 +11,8 @@ android {
         applicationId = "com.mototube.app"
         minSdk = 23
         targetSdk = 34
-        versionCode = 8
-        versionName = "1.4.1"
+        versionCode = 9
+        versionName = "1.5.0"
 
         vectorDrawables.useSupportLibrary = true
     }

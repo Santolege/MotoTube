@@ -153,6 +153,22 @@ class StreamThemeRenderer(
     @Volatile
     private var badgePulseFrames = 0
 
+    // 50-like milestone twerking snowman state
+    @Volatile
+    private var snowmanStartMs = 0L
+
+    fun triggerSnowmanTwerkMilestone() {
+        snowmanStartMs = android.os.SystemClock.elapsedRealtime()
+        // Celebratory heart + snow burst on entry
+        spawnImpactBurst(InteractiveEffectType.HEART_SNOWBALL, width * 0.5f, height * 0.42f)
+    }
+
+    fun isSnowmanActive(): Boolean {
+        val start = snowmanStartMs
+        if (start == 0L) return false
+        return (android.os.SystemClock.elapsedRealtime() - start) < SNOWMAN_TOTAL_MS
+    }
+
     fun launchInteractiveEffect(type: InteractiveEffectType, sender: String) {
         val w = width.toFloat()
         val h = height.toFloat()
@@ -213,6 +229,7 @@ class StreamThemeRenderer(
 
     fun hasActiveInteractiveEffects(): Boolean {
         return badgePulseFrames > 0 ||
+            isSnowmanActive() ||
             synchronized(projectiles) { projectiles.isNotEmpty() } ||
             synchronized(splats) { splats.isNotEmpty() } ||
             synchronized(heartParticles) { heartParticles.isNotEmpty() } ||
@@ -349,9 +366,416 @@ class StreamThemeRenderer(
         if (showSnowballPrompt && theme.isWinter) {
             drawWinterSnowballButtonBadge()
         }
+        drawSnowmanMilestoneIfActive()
         drawInteractiveEffects()
         // Return a fresh immutable copy because RootEncoder's ImageObjectFilterRender recycles uploaded bitmaps
         return workBitmap.copy(Bitmap.Config.ARGB_8888, false)
+    }
+
+    // ⛄ 50-Likes Milestone: Big Snowman walks in, twerks for 7s, then skates away off-screen!
+    private fun drawSnowmanMilestoneIfActive() {
+        val start = snowmanStartMs
+        if (start == 0L) return
+        val now = android.os.SystemClock.elapsedRealtime()
+        val elapsed = now - start
+        if (elapsed >= SNOWMAN_TOTAL_MS) {
+            snowmanStartMs = 0L
+            return
+        }
+
+        val w = width.toFloat()
+        val h = height.toFloat()
+        val baseR = minOf(w, h) * 0.215f // Big bottom snowball radius (~100px at 432w)
+        val groundY = h * 0.72f
+
+        val phase: Int
+        val cx: Float
+        val cy: Float
+        val tiltDeg: Float
+        val twerkElapsed: Long
+        val skateStride: Float
+
+        when {
+            elapsed < SNOWMAN_WALK_IN_MS -> {
+                // Phase 1: Waddles/skates in from left to center
+                phase = 0
+                val t = (elapsed / SNOWMAN_WALK_IN_MS.toFloat()).coerceIn(0f, 1f)
+                val easeOut = 1f - (1f - t) * (1f - t)
+                cx = -baseR * 1.6f + (w * 0.5f + baseR * 1.6f) * easeOut
+                val stepBounce = kotlin.math.abs(sin(elapsed * 0.015)).toFloat() * 12f * s
+                cy = groundY - stepBounce
+                tiltDeg = sin(elapsed * 0.015).toFloat() * 8f
+                twerkElapsed = 0L
+                skateStride = sin(elapsed * 0.015).toFloat()
+            }
+            elapsed < SNOWMAN_WALK_IN_MS + SNOWMAN_TWERK_MS -> {
+                // Phase 2: Twerks vigorously at center for exactly 7.0 seconds!
+                phase = 1
+                twerkElapsed = elapsed - SNOWMAN_WALK_IN_MS
+                cx = w * 0.5f
+                cy = groundY
+                tiltDeg = 0f
+                skateStride = 0f
+
+                // Spawn occasional festive hearts/sparkles while twerking
+                if (tick % 6 == 0) {
+                    synchronized(heartParticles) {
+                        if (heartParticles.size < 40) {
+                            heartParticles.add(
+                                HeartParticle(
+                                    x = cx + (rnd.nextFloat() - 0.5f) * baseR * 2.2f,
+                                    y = cy - baseR * (0.6f + rnd.nextFloat() * 1.4f),
+                                    vx = (rnd.nextFloat() - 0.5f) * 3.5f * s,
+                                    vy = -(3.5f + rnd.nextFloat() * 4.5f) * s,
+                                    size = (10f + rnd.nextFloat() * 8f) * s,
+                                    alpha = 245,
+                                    color = if (rnd.nextBoolean()) Color.parseColor("#FF1744") else Color.parseColor("#FF4081")
+                                )
+                            )
+                        }
+                    }
+                }
+            }
+            else -> {
+                // Phase 3: Speed-skates away to the right off-screen!
+                phase = 2
+                twerkElapsed = 0L
+                val skateMs = elapsed - SNOWMAN_WALK_IN_MS - SNOWMAN_TWERK_MS
+                val t = (skateMs / SNOWMAN_SKATE_OUT_MS.toFloat()).coerceIn(0f, 1f)
+                val easeIn = t * t
+                cx = w * 0.5f + (w * 0.5f + baseR * 2.0f) * easeIn
+                val glideBounce = kotlin.math.abs(sin(skateMs * 0.018)).toFloat() * 8f * s
+                cy = groundY - glideBounce
+                tiltDeg = 16f // Forward speed-skater lean
+                skateStride = sin(skateMs * 0.022).toFloat()
+
+                // Ice shavings spray behind the skates
+                synchronized(burstParticles) {
+                    repeat(2) {
+                        if (burstParticles.size < 80) {
+                            burstParticles.add(
+                                Particle(
+                                    x = cx - baseR * 0.55f,
+                                    y = groundY + 14f * s,
+                                    speedY = -(2.5f + rnd.nextFloat() * 4.5f) * s,
+                                    speedX = -(4.5f + rnd.nextFloat() * 6.5f) * s,
+                                    size = (2.5f + rnd.nextFloat() * 4.0f) * s,
+                                    phase = 0f,
+                                    rotation = rnd.nextFloat() * 360f,
+                                    rotSpeed = 6f,
+                                    alpha = 235,
+                                    color = Color.parseColor("#D8F3FF")
+                                )
+                            )
+                        }
+                    }
+                }
+            }
+        }
+
+        // Celebratory "🎉 50 ЛАЙКОВ! ❤️" milestone banner above snowman
+        drawMilestoneBanner(w * 0.5f, (groundY - baseR * 3.15f).coerceAtLeast(h * 0.17f), phase == 1, twerkElapsed)
+
+        // Draw the big HD snowman
+        canvas.save()
+        canvas.translate(cx, cy)
+        canvas.rotate(tiltDeg, 0f, -baseR)
+
+        // Soft ice shadow under skates
+        paint.style = Paint.Style.FILL
+        paint.shader = null
+        paint.color = Color.argb(95, 10, 40, 75)
+        rectF.set(-baseR * 0.95f, 8f * s, baseR * 0.95f, 26f * s)
+        canvas.drawOval(rectF, paint)
+
+        // 1) Shiny silver ice skates!
+        drawIceSkates(baseR, phase, skateStride)
+
+        if (phase == 1) {
+            // === TWERKING POSE (7 seconds!) ===
+            val beatY = sin(twerkElapsed * 0.024).toFloat()
+            val beatX = sin(twerkElapsed * 0.012).toFloat()
+            val hipY = -baseR * 0.72f + beatY * 18f * s
+            val hipX = beatX * 15f * s
+
+            // Mid torso leaning slightly forward behind the hips
+            val midR = baseR * 0.72f
+            val midY = -baseR * 1.62f + beatY * 6f * s
+            val midX = -beatX * 6f * s
+            drawSnowSphere(midX, midY, midR)
+
+            // Stick arms out for cheeky balance
+            drawSnowmanArms(midX, midY, midR, beatY * 16f, isTwerking = true)
+
+            // Festive red scarf around neck
+            val headR = baseR * 0.54f
+            val headY = midY - midR * 0.92f - headR * 0.35f + beatY * 4f * s
+            val headX = midX + beatX * 4f * s
+            drawScarf(headX, headY + headR * 0.72f, headR, flutter = sin(twerkElapsed * 0.02).toFloat() * 14f * s, streamBack = false)
+
+            // Head looking back with cheeky winking smile
+            drawSnowSphere(headX, headY, headR)
+            drawSnowmanFace(headX, headY, headR, winking = true)
+            drawTopHat(headX, headY - headR * 0.85f, headR, tilt = -10f + beatX * 8f)
+
+            // BIG BOUNCING TWERKING SNOW-BOTTOM IN FOREGROUND!
+            val cheekR = baseR * 0.64f
+            val spread = baseR * 0.42f
+            canvas.save()
+            canvas.translate(hipX, hipY)
+            canvas.scale(1f + beatY * 0.10f, 1f - beatY * 0.08f)
+            // Left cheek
+            drawSnowSphere(-spread, 0f, cheekR)
+            // Right cheek
+            drawSnowSphere(spread, 0f, cheekR)
+            // Soft shaded cleft between the two bouncy snow cheeks
+            paint.style = Paint.Style.STROKE
+            paint.strokeCap = Paint.Cap.ROUND
+            paint.strokeWidth = 3.2f * s
+            paint.color = Color.argb(145, 115, 168, 208)
+            val cleftPath = Path()
+            cleftPath.moveTo(0f, -cheekR * 0.35f)
+            cleftPath.quadTo(beatX * 5f * s, cheekR * 0.15f, 0f, cheekR * 0.58f)
+            canvas.drawPath(cleftPath, paint)
+            canvas.restore()
+
+            // Comic shake lines (( )) on both sides of the twerking hips
+            paint.style = Paint.Style.STROKE
+            paint.strokeWidth = 3.0f * s
+            val shakeAlpha = (140 + kotlin.math.abs(beatY) * 110).toInt().coerceIn(0, 255)
+            paint.color = Color.argb(shakeAlpha, 255, 241, 118)
+            val arcOffset = baseR * 1.16f + kotlin.math.abs(beatY) * 8f * s
+            rectF.set(hipX - arcOffset - 16f * s, hipY - 26f * s, hipX - arcOffset + 16f * s, hipY + 26f * s)
+            canvas.drawArc(rectF, 130f, 100f, false, paint)
+            rectF.set(hipX + arcOffset - 16f * s, hipY - 26f * s, hipX + arcOffset + 16f * s, hipY + 26f * s)
+            canvas.drawArc(rectF, -50f, 100f, false, paint)
+        } else {
+            // === WALK IN / SKATE OUT POSE ===
+            val midR = baseR * 0.72f
+            val headR = baseR * 0.54f
+            val botY = -baseR * 0.78f
+            val midY = botY - baseR * 0.85f - midR * 0.35f
+            val headY = midY - midR * 0.88f - headR * 0.42f
+
+            drawSnowSphere(0f, botY, baseR)
+            drawSnowSphere(0f, midY, midR)
+
+            // Coal buttons on belly
+            paint.style = Paint.Style.FILL
+            paint.color = Color.parseColor("#212121")
+            canvas.drawCircle(0f, midY - midR * 0.25f, 5.5f * s, paint)
+            canvas.drawCircle(0f, midY + midR * 0.18f, 5.5f * s, paint)
+            canvas.drawCircle(0f, botY - baseR * 0.25f, 6.0f * s, paint)
+
+            drawSnowmanArms(0f, midY, midR, skateStride * 20f, isTwerking = false)
+            drawScarf(0f, headY + headR * 0.72f, headR, flutter = skateStride * 10f * s, streamBack = (phase == 2))
+            drawSnowSphere(0f, headY, headR)
+            drawSnowmanFace(0f, headY, headR, winking = false)
+            drawTopHat(0f, headY - headR * 0.85f, headR, tilt = if (phase == 2) -8f else 4f)
+        }
+
+        canvas.restore()
+    }
+
+    private fun drawMilestoneBanner(cx: Float, cy: Float, pulsing: Boolean, twerkElapsed: Long) {
+        val pulse = if (pulsing) 1f + sin(twerkElapsed * 0.018).toFloat() * 0.06f else 1f
+        canvas.save()
+        canvas.scale(pulse, pulse, cx, cy)
+        val bw = 240f * s
+        val bh = 42f * s
+        rectF.set(cx - bw * 0.5f, cy - bh * 0.5f, cx + bw * 0.5f, cy + bh * 0.5f)
+        paint.style = Paint.Style.FILL
+        paint.shader = LinearGradient(
+            rectF.left, rectF.top, rectF.right, rectF.bottom,
+            Color.parseColor("#E6FF1744"),
+            Color.parseColor("#E6FF9100"),
+            Shader.TileMode.CLAMP
+        )
+        canvas.drawRoundRect(rectF, bh * 0.5f, bh * 0.5f, paint)
+        paint.shader = null
+        paint.style = Paint.Style.STROKE
+        paint.strokeWidth = 2.4f * s
+        paint.color = Color.parseColor("#FFF59D")
+        canvas.drawRoundRect(rectF, bh * 0.5f, bh * 0.5f, paint)
+        textPaint.alpha = 255
+        canvas.drawText("🎉 50 ЛАЙКОВ! ❤️", cx, cy + 7f * s, textPaint)
+        canvas.restore()
+    }
+
+    private fun drawSnowSphere(cx: Float, cy: Float, r: Float) {
+        paint.style = Paint.Style.FILL
+        paint.shader = RadialGradient(
+            cx - r * 0.3f, cy - r * 0.3f, r * 1.35f,
+            intArrayOf(Color.WHITE, Color.parseColor("#EDF7FF"), Color.parseColor("#AED9F5")),
+            floatArrayOf(0f, 0.65f, 1f),
+            Shader.TileMode.CLAMP
+        )
+        canvas.drawCircle(cx, cy, r, paint)
+        paint.shader = null
+        paint.style = Paint.Style.STROKE
+        paint.strokeWidth = 1.6f * s
+        paint.color = Color.argb(120, 150, 200, 235)
+        canvas.drawCircle(cx, cy, r, paint)
+    }
+
+    private fun drawIceSkates(baseR: Float, phase: Int, stride: Float) {
+        val leftX = -baseR * 0.42f + (if (phase == 2) -stride * 22f * s else 0f)
+        val rightX = baseR * 0.42f + (if (phase == 2) stride * 22f * s else 0f)
+        val leftLift = if (phase == 2 && stride < 0f) -stride * 14f * s else 0f
+        val rightLift = if (phase == 2 && stride > 0f) stride * 14f * s else 0f
+        drawSingleSkate(leftX, 4f * s - leftLift, facingRight = true)
+        drawSingleSkate(rightX, 4f * s - rightLift, facingRight = true)
+    }
+
+    private fun drawSingleSkate(x: Float, y: Float, facingRight: Boolean) {
+        val dir = if (facingRight) 1f else -1f
+        // Boot
+        paint.style = Paint.Style.FILL
+        paint.shader = null
+        paint.color = Color.parseColor("#263238")
+        rectF.set(x - 16f * s, y - 16f * s, x + 22f * s * dir.coerceAtLeast(0.8f), y + 2f * s)
+        canvas.drawRoundRect(rectF, 7f * s, 7f * s, paint)
+        // White fur cuff
+        paint.color = Color.WHITE
+        rectF.set(x - 15f * s, y - 19f * s, x + 8f * s, y - 11f * s)
+        canvas.drawRoundRect(rectF, 4f * s, 4f * s, paint)
+        // Shiny silver skate blade
+        paint.style = Paint.Style.STROKE
+        paint.strokeCap = Paint.Cap.ROUND
+        paint.strokeWidth = 3.5f * s
+        paint.color = Color.parseColor("#E0F7FA")
+        canvas.drawLine(x - 18f * s, y + 9f * s, x + 26f * s, y + 9f * s, paint)
+        // Curved front blade tip
+        canvas.drawLine(x + 26f * s, y + 9f * s, x + 31f * s, y + 3f * s, paint)
+        // Blade struts
+        paint.strokeWidth = 2.4f * s
+        canvas.drawLine(x - 8f * s, y + 2f * s, x - 8f * s, y + 9f * s, paint)
+        canvas.drawLine(x + 12f * s, y + 2f * s, x + 12f * s, y + 9f * s, paint)
+    }
+
+    private fun drawSnowmanArms(cx: Float, cy: Float, midR: Float, swingDeg: Float, isTwerking: Boolean) {
+        paint.style = Paint.Style.STROKE
+        paint.strokeCap = Paint.Cap.ROUND
+        paint.strokeWidth = 5.5f * s
+        paint.color = Color.parseColor("#5D4037")
+
+        val armLen = midR * 1.15f
+        val leftAngle = Math.toRadians((if (isTwerking) 155.0 else 145.0) + swingDeg * 0.5)
+        val rightAngle = Math.toRadians((if (isTwerking) 25.0 else 35.0) - swingDeg * 0.5)
+
+        val lx1 = cx - midR * 0.85f
+        val ly1 = cy - midR * 0.15f
+        val lx2 = lx1 + (cos(leftAngle) * armLen).toFloat()
+        val ly2 = ly1 + (sin(leftAngle) * armLen * -0.55).toFloat()
+        canvas.drawLine(lx1, ly1, lx2, ly2, paint)
+        // Twig fingers
+        paint.strokeWidth = 3.5f * s
+        canvas.drawLine(lx2, ly2, lx2 - 10f * s, ly2 - 12f * s, paint)
+        canvas.drawLine(lx2, ly2, lx2 - 14f * s, ly2 + 3f * s, paint)
+
+        paint.strokeWidth = 5.5f * s
+        val rx1 = cx + midR * 0.85f
+        val ry1 = cy - midR * 0.15f
+        val rx2 = rx1 + (cos(rightAngle) * armLen).toFloat()
+        val ry2 = ry1 + (sin(rightAngle) * armLen * -0.55).toFloat()
+        canvas.drawLine(rx1, ry1, rx2, ry2, paint)
+        paint.strokeWidth = 3.5f * s
+        canvas.drawLine(rx2, ry2, rx2 + 10f * s, ry2 - 12f * s, paint)
+        canvas.drawLine(rx2, ry2, rx2 + 14f * s, ry2 + 3f * s, paint)
+    }
+
+    private fun drawScarf(cx: Float, cy: Float, headR: Float, flutter: Float, streamBack: Boolean) {
+        paint.style = Paint.Style.FILL
+        paint.shader = null
+        paint.color = Color.parseColor("#D32F2F")
+        // Neck wrap
+        rectF.set(cx - headR * 0.92f, cy - 8f * s, cx + headR * 0.92f, cy + 12f * s)
+        canvas.drawRoundRect(rectF, 8f * s, 8f * s, paint)
+        // Fluttering tail
+        val tailPath = Path()
+        if (streamBack) {
+            tailPath.moveTo(cx - headR * 0.45f, cy)
+            tailPath.quadTo(cx - headR * 1.45f, cy - 6f * s + flutter * 0.5f, cx - headR * 2.1f, cy + 6f * s + flutter)
+            tailPath.lineTo(cx - headR * 1.95f, cy + 20f * s + flutter)
+            tailPath.quadTo(cx - headR * 1.3f, cy + 10f * s + flutter * 0.5f, cx - headR * 0.35f, cy + 12f * s)
+        } else {
+            tailPath.moveTo(cx + headR * 0.35f, cy + 4f * s)
+            tailPath.quadTo(cx + headR * 0.72f + flutter * 0.4f, cy + 28f * s, cx + headR * 0.55f + flutter, cy + 52f * s)
+            tailPath.lineTo(cx + headR * 0.22f + flutter, cy + 50f * s)
+            tailPath.quadTo(cx + headR * 0.38f + flutter * 0.4f, cy + 26f * s, cx + headR * 0.12f, cy + 8f * s)
+        }
+        tailPath.close()
+        canvas.drawPath(tailPath, paint)
+        // Gold stripe on scarf
+        paint.color = Color.parseColor("#FFD54F")
+        rectF.set(cx - headR * 0.84f, cy - 1f * s, cx + headR * 0.84f, cy + 4f * s)
+        canvas.drawRoundRect(rectF, 2f * s, 2f * s, paint)
+    }
+
+    private fun drawSnowmanFace(cx: Float, cy: Float, r: Float, winking: Boolean) {
+        paint.style = Paint.Style.FILL
+        paint.shader = null
+        // Rosy cheeks
+        paint.color = Color.argb(135, 255, 110, 140)
+        canvas.drawCircle(cx - r * 0.46f, cy + r * 0.14f, r * 0.18f, paint)
+        canvas.drawCircle(cx + r * 0.46f, cy + r * 0.14f, r * 0.18f, paint)
+
+        // Eyes
+        paint.color = Color.parseColor("#1A1A1A")
+        canvas.drawCircle(cx - r * 0.28f, cy - r * 0.18f, r * 0.11f, paint)
+        paint.color = Color.WHITE
+        canvas.drawCircle(cx - r * 0.31f, cy - r * 0.22f, r * 0.04f, paint)
+
+        if (winking) {
+            paint.style = Paint.Style.STROKE
+            paint.strokeWidth = 3.2f * s
+            paint.color = Color.parseColor("#1A1A1A")
+            rectF.set(cx + r * 0.12f, cy - r * 0.26f, cx + r * 0.44f, cy - r * 0.06f)
+            canvas.drawArc(rectF, 190f, 160f, false, paint)
+        } else {
+            paint.color = Color.parseColor("#1A1A1A")
+            canvas.drawCircle(cx + r * 0.28f, cy - r * 0.18f, r * 0.11f, paint)
+            paint.color = Color.WHITE
+            canvas.drawCircle(cx + r * 0.25f, cy - r * 0.22f, r * 0.04f, paint)
+        }
+
+        // Carrot nose
+        paint.style = Paint.Style.FILL
+        paint.color = Color.parseColor("#FF6D00")
+        val nose = Path()
+        nose.moveTo(cx, cy - r * 0.05f)
+        nose.lineTo(cx + r * 0.62f, cy + r * 0.06f)
+        nose.lineTo(cx, cy + r * 0.15f)
+        nose.close()
+        canvas.drawPath(nose, paint)
+
+        // Happy smile
+        paint.style = Paint.Style.STROKE
+        paint.strokeWidth = 2.8f * s
+        paint.strokeCap = Paint.Cap.ROUND
+        paint.color = Color.parseColor("#212121")
+        rectF.set(cx - r * 0.34f, cy + r * 0.05f, cx + r * 0.34f, cy + r * 0.46f)
+        canvas.drawArc(rectF, 20f, 140f, false, paint)
+    }
+
+    private fun drawTopHat(cx: Float, cy: Float, headR: Float, tilt: Float) {
+        canvas.save()
+        canvas.translate(cx, cy)
+        canvas.rotate(tilt)
+        paint.style = Paint.Style.FILL
+        paint.shader = null
+        // Hat crown
+        paint.color = Color.parseColor("#1C1C24")
+        rectF.set(-headR * 0.68f, -headR * 0.95f, headR * 0.68f, 4f * s)
+        canvas.drawRoundRect(rectF, 6f * s, 6f * s, paint)
+        // Festive red ribbon
+        paint.color = Color.parseColor("#E53935")
+        canvas.drawRect(-headR * 0.68f, -headR * 0.24f, headR * 0.68f, -2f * s, paint)
+        // Brim
+        paint.color = Color.parseColor("#121218")
+        rectF.set(-headR * 1.05f, -3f * s, headR * 1.05f, 9f * s)
+        canvas.drawRoundRect(rectF, 6f * s, 6f * s, paint)
+        canvas.restore()
     }
 
     private fun getOrBuildStaticLayer(theme: StreamOverlayTheme, builder: (Canvas) -> Unit): Bitmap {
@@ -1430,5 +1854,12 @@ class StreamThemeRenderer(
         cachedStaticBitmap = null
         cachedStaticTheme = null
         if (!workBitmap.isRecycled) workBitmap.recycle()
+    }
+
+    companion object {
+        private const val SNOWMAN_WALK_IN_MS = 1400L
+        private const val SNOWMAN_TWERK_MS = 7000L
+        private const val SNOWMAN_SKATE_OUT_MS = 1700L
+        private const val SNOWMAN_TOTAL_MS = SNOWMAN_WALK_IN_MS + SNOWMAN_TWERK_MS + SNOWMAN_SKATE_OUT_MS
     }
 }

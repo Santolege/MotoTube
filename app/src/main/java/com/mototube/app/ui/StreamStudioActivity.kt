@@ -105,6 +105,7 @@ class StreamStudioActivity : AppCompatActivity(), ConnectChecker, SurfaceHolder.
     private var themeAnimJob: Job? = null
     private var motionDetectJob: Job? = null
     private var lastKnownLikes: Long = -1L
+    private var snowman50LikesTriggered = false
     private var themeFilter: ImageObjectFilterRender? = null
     private var themeRenderer: StreamThemeRenderer? = null
     private var currentTheme: StreamOverlayTheme = StreamOverlayTheme.NONE
@@ -992,7 +993,15 @@ class StreamStudioActivity : AppCompatActivity(), ConnectChecker, SurfaceHolder.
                     Toast.LENGTH_LONG
                 ).show()
             }
-            .setNeutralButton("❄️ Тест снежка") { _, _ ->
+            .setNeutralButton("⛄ Тест 50 ❤️") { _, _ ->
+                if (!profile.interactiveGamesEnabled) {
+                    profile = profile.copy(interactiveGamesEnabled = true)
+                    MotoTubeApp.instance.store.saveStreamProfile(profile)
+                    applyFilter(currentFilterIdx)
+                }
+                triggerSnowmanMilestone()
+            }
+            .setNegativeButton("❄️ Тест снежка") { _, _ ->
                 if (!profile.interactiveGamesEnabled) {
                     profile = profile.copy(interactiveGamesEnabled = true)
                     MotoTubeApp.instance.store.saveStreamProfile(profile)
@@ -1000,8 +1009,19 @@ class StreamStudioActivity : AppCompatActivity(), ConnectChecker, SurfaceHolder.
                 }
                 triggerInteractiveGameEffect(InteractiveEffectType.HEART_SNOWBALL, "Зритель")
             }
-            .setNegativeButton("Закрыть", null)
             .show()
+    }
+
+    private fun triggerSnowmanMilestone() {
+        if (isBrbMode) return
+        if (themeRenderer == null || themeFilter == null) {
+            if (!profile.interactiveGamesEnabled) {
+                profile = profile.copy(interactiveGamesEnabled = true)
+                MotoTubeApp.instance.store.saveStreamProfile(profile)
+            }
+            applyFilter(currentFilterIdx)
+        }
+        themeRenderer?.triggerSnowmanTwerkMilestone()
     }
 
     private fun triggerInteractiveGameEffect(type: InteractiveEffectType, sender: String) {
@@ -1042,11 +1062,16 @@ class StreamStudioActivity : AppCompatActivity(), ConnectChecker, SurfaceHolder.
     private fun startLikePolling(videoId: String) {
         likePollJob?.cancel()
         lastKnownLikes = -1L
+        snowman50LikesTriggered = false
         likePollJob = lifecycleScope.launch {
             while (isActive) {
                 if (profile.interactiveGamesEnabled) {
                     val likes = runCatching { MotoTubeApp.instance.api.fetchLikeCount(videoId) }.getOrNull()
                     if (likes != null && likes >= 0L) {
+                        if (likes >= 50L && !snowman50LikesTriggered) {
+                            snowman50LikesTriggered = true
+                            triggerSnowmanMilestone()
+                        }
                         if (lastKnownLikes >= 0L && likes > lastKnownLikes) {
                             val delta = (likes - lastKnownLikes).coerceAtMost(5L).toInt()
                             repeat(delta) {
