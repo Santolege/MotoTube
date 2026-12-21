@@ -293,22 +293,47 @@ class PlayerActivity : AppCompatActivity() {
         }
         b.wvFallbackPlayer.webChromeClient = android.webkit.WebChromeClient()
         b.wvFallbackPlayer.webViewClient = object : android.webkit.WebViewClient() {
+            override fun shouldInterceptRequest(
+                view: android.webkit.WebView?,
+                request: android.webkit.WebResourceRequest?
+            ): android.webkit.WebResourceResponse? {
+                val url = request?.url?.toString()?.lowercase() ?: return null
+                if (isAdUrl(url)) {
+                    return android.webkit.WebResourceResponse(
+                        "text/plain",
+                        "utf-8",
+                        java.io.ByteArrayInputStream(ByteArray(0))
+                    )
+                }
+                return super.shouldInterceptRequest(view, request)
+            }
+
             override fun onPageFinished(view: android.webkit.WebView?, url: String?) {
                 super.onPageFinished(view, url)
-                // Keep only the video player visible inside the player box
+                // Keep only the video player visible & block/skip all YouTube ads automatically
                 view?.evaluateJavascript(
                     """
                     (function(){
                       var st = document.createElement('style');
-                      st.innerHTML = 'header, ytm-mobile-topbar-renderer, .mobile-topbar-header, .watch-below-the-player, ytm-watch-metadata, ytm-item-section-renderer, ytm-pivot-bar-renderer { display:none !important; } body, html { background:#000 !important; margin:0 !important; padding:0 !important; overflow:hidden !important; } .player-container, #player-container-id, #movie_player, video { position:fixed !important; top:0 !important; left:0 !important; width:100vw !important; height:100vh !important; max-height:100vh !important; z-index:99999 !important; background:#000 !important; }';
+                      st.innerHTML = 'header, ytm-mobile-topbar-renderer, .mobile-topbar-header, .watch-below-the-player, ytm-watch-metadata, ytm-item-section-renderer, ytm-pivot-bar-renderer, .ytp-ad-module, .ytp-ad-overlay-container, .ytp-ad-player-overlay, ytm-promoted-sparkles-web-renderer, ytm-companion-ad-renderer, .video-ads { display:none !important; } body, html { background:#000 !important; margin:0 !important; padding:0 !important; overflow:hidden !important; } .player-container, #player-container-id, #movie_player, video { position:fixed !important; top:0 !important; left:0 !important; width:100vw !important; height:100vh !important; max-height:100vh !important; z-index:99999 !important; background:#000 !important; }';
                       document.head.appendChild(st);
                       setInterval(function(){
+                        var ad = document.querySelector('.ad-showing, .ad-interrupting');
                         var v = document.querySelector('video');
-                        if (v) {
+                        if (ad && v) {
+                          v.muted = true;
+                          v.playbackRate = 16;
+                          if (isFinite(v.duration) && v.duration > 0) {
+                            v.currentTime = v.duration;
+                          }
+                          var skip = document.querySelector('.ytp-ad-skip-button, .ytp-ad-skip-button-modern, .ytp-skip-ad-button, button[class*="skip"]');
+                          if (skip) skip.click();
+                        } else if (v) {
+                          if (v.playbackRate > 4) v.playbackRate = 1;
                           if (v.muted) v.muted = false;
                           if (v.paused && v.currentTime === 0) v.play().catch(function(){});
                         }
-                      }, 800);
+                      }, 300);
                     })();
                     """.trimIndent(),
                     null
@@ -317,6 +342,19 @@ class PlayerActivity : AppCompatActivity() {
         }
         b.wvFallbackPlayer.loadUrl("https://m.youtube.com/watch?v=$vid")
         b.btnQuality.text = "WEB"
+    }
+
+    private fun isAdUrl(url: String): Boolean {
+        return url.contains("doubleclick.net") ||
+            url.contains("googlesyndication.com") ||
+            url.contains("googleadservices.com") ||
+            url.contains("adservice.google.") ||
+            url.contains("/pagead/") ||
+            url.contains("/api/stats/ads") ||
+            url.contains("/ptracking") ||
+            url.contains("get_midroll_info") ||
+            url.contains("ad_break") ||
+            url.contains("adunit=")
     }
 
     private fun hideWebFallback() {

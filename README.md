@@ -10,7 +10,7 @@
 
 <p align="center">
   <img src="https://img.shields.io/badge/Android-6.0%2B%20%7C%20Android%2011%20Go-3DDC84?style=for-the-badge&logo=android&logoColor=white" alt="Android 6.0+ / Android 11 Go" />
-  <img src="https://img.shields.io/badge/Release-v1.2.0-FF0033?style=for-the-badge" alt="Release v1.2.0" />
+  <img src="https://img.shields.io/badge/Release-v1.3.0-FF0033?style=for-the-badge" alt="Release v1.3.0" />
   <img src="https://img.shields.io/badge/License-MIT-00B0FF?style=for-the-badge" alt="MIT License" />
   <img src="https://img.shields.io/badge/Languages-EN%20%7C%20RU%20%7C%20UK-orange?style=for-the-badge" alt="EN RU UK" />
 </p>
@@ -38,6 +38,7 @@ While official YouTube and streaming apps often struggle on 2 GB RAM Android Go 
 ### 1. Fast Native YouTube Client
 - **Home Feed & Categories**: Trending, Subscriptions, Live Streams, Music, Gaming, Tech, News, Sports with pull-to-refresh.
 - **Search & System Deep Links**: Instant YouTube search with **All / Live Only** filter, direct URL paste, and automatic handling of `youtube.com` / `youtu.be` links.
+- **Built-in Ad-Free Experience (AdBlock)**: Native ExoPlayer streams play with zero video ads; sponsored/ad cards are filtered out of Home, Search, and Related feeds; and the WebView fallback includes network-level ad-domain blocking + automatic ad-skipper.
 - **Hardware-Accelerated Video Player (Media3 ExoPlayer)**:
   - Quality picker (up to 1080p) & playback speed (`0.5x` – `2.0x`).
   - Fullscreen landscape toggle & live HLS support.
@@ -96,7 +97,7 @@ Enable/disable on the fly inside the **❄️ Themes & Games** dialog (works wit
 
 ## Installation
 
-1. Download **`MotoTube-v1.2.0.apk`** from the [Releases](https://github.com/Santolege/MotoTube/releases) page.
+1. Download **`MotoTube-v1.3.0.apk`** from the [Releases](https://github.com/Santolege/MotoTube/releases) page.
 2. On your Motorola / Android device, allow **Install unknown apps** for your browser or file manager.
 3. Tap the downloaded APK and select **Install**.
 4. Grant **Camera** and **Microphone** permissions when opening the Live Streaming Studio.
@@ -127,6 +128,6 @@ The compiled APK will be generated at `app/build/outputs/apk/debug/app-debug.apk
 ## Author & License
 
 - **Author**: [Santolege](https://github.com/Santolege)
-- **Version**: 1.2.0
+- **Version**: 1.3.0
 - **Year**: 2026
 - **License**: [MIT License](LICENSE)

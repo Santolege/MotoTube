@@ -503,6 +503,15 @@ class YouTubeApi(private val appContext: Context, cacheDir: File) {
         if (out.size >= 40) return
         when (node) {
             is JSONObject -> {
+                // Skip sponsored/ad renderers in feed, search, and related videos
+                if (node.has("adSlotRenderer") ||
+                    node.has("promotedSparklesWebRenderer") ||
+                    node.has("promotedVideoRenderer") ||
+                    node.has("inFeedAdLayoutRenderer") ||
+                    node.has("displayAdRenderer")
+                ) {
+                    return
+                }
                 val vr = node.optJSONObject("videoRenderer")
                     ?: node.optJSONObject("compactVideoRenderer")
                     ?: node.optJSONObject("gridVideoRenderer")
