@@ -10,7 +10,7 @@
 
 <p align="center">
   <img src="https://img.shields.io/badge/Android-6.0%2B%20%7C%20Android%2011%20Go-3DDC84?style=for-the-badge&logo=android&logoColor=white" alt="Android 6.0+ / Android 11 Go" />
-  <img src="https://img.shields.io/badge/Release-v1.3.2-FF0033?style=for-the-badge" alt="Release v1.3.2" />
+  <img src="https://img.shields.io/badge/Release-v1.4.0-FF0033?style=for-the-badge" alt="Release v1.4.0" />
   <img src="https://img.shields.io/badge/License-MIT-00B0FF?style=for-the-badge" alt="MIT License" />
   <img src="https://img.shields.io/badge/Languages-EN%20%7C%20RU%20%7C%20UK-orange?style=for-the-badge" alt="EN RU UK" />
 </p>
@@ -76,20 +76,20 @@ While official YouTube and streaming apps often struggle on 2 GB RAM Android Go 
 - **Super Chat & Donation Alerts**:
   - Animated gold alert banner, chime sound, TTS readout, OpenGL burn-in onto the stream, plus transparent **DonationAlerts / DonatePay** widget URL overlay and a **Test Alert** button.
 
-### 4. Animated Decorative Stream Themes (On-the-Fly)
-Switch or disable anytime during a live broadcast via the **❄️** button — rendered via OpenGL directly into the RTMP video stream:
-1. **🎄 Spruce Branches, Ornaments & Fine Snow** *(animated)*
-2. **❄️ Snowflakes Blizzard & Frost Edges** *(animated)*
-3. **✨ Festive Glowing Garland & Gold Sparkles** *(animated)*
+### 4. HD Animated Decorative Stream Themes (On-the-Fly)
+Switch or disable anytime during a live broadcast via the **❄️** button — rendered in **crisp HD (`480×854` / `854×480`)** with pre-rendered static layers and zero-copy double buffering directly into the RTMP video stream:
+1. **🎄 Spruce Branches, 3D Glass Ornaments & Bokeh Snow** *(animated)*
+2. **❄️ Snowflakes Blizzard & Frosted Icicles** *(animated)*
+3. **✨ Festive Draped Pine Garland & Gold Star Sparkles** *(animated)*
 4. **⛄ Interactive 3-Layer Snow Drift** *(animated & interactive)* — sculpted 3-layer snow slowly piles up to 50% of the screen (~45s); **wave your hand in front of the camera** (or swipe) to gradually sweep it away in swirling snowflakes, followed by a **10-second clear cycle** before it builds up again!
-5. **🎮 Neon Cyberpunk** *(animated pulsing frame)*
-6. **🔥 Fire Live Sparks** *(animated rising embers)*
+5. **🎮 Neon Cyberpunk** *(animated dual-glow pulsing frame)*
+6. **🔥 Fire Live Sparks** *(animated rising luminous embers)*
 7. **🎬 Cinema Viewfinder Frame**
 
-### 5. Interactive Viewer Games (Likes & Chat Triggers)
-Enable/disable on the fly inside the **❄️ Themes & Games** dialog (works with any theme or without a theme):
+### 5. Interactive Viewer Games & Winter Snowball Button Badge
+When any **winter theme** is active, interactive snowball mode turns on automatically and a **frosted-glass on-stream button widget (`❄️ КИНЬ СНЕЖОК! • Жми ❤️ или пиши ❄️ / снег`)** with a live hit counter appears on the broadcast:
 - **❤️ Live Likes & Hearts**: Detects new stream likes (`YouTubeApi.fetchLikeCount`) and heart keywords in chat (`лайк`, `сердце`, `like`, `love`, `❤️`, `💖`) → launches a **3D heart-snowball** at the camera with a burst of hearts & snowflakes!
-- **❄️ Chat Snowball Fight**: Typing `снежок`, `снег`, `сніжок`, `сніг`, `snow`, `snowball`, `❄` throws a **3D flying snowball** that splats on the lens with the viewer's nickname and melts away.
+- **❄️ Chat Snowball Fight**: Typing `снежок`, `снег`, `сніжок`, `сніг`, `snow`, `snowball`, `❄️`, `⛄` throws a **3D flying snowball** that splats on the lens with the viewer's nickname pill and melts away.
 - **🍅 Tomato & 🔥 Fire Reactions**: `помидор / tomato / 🍅` throws a splattering tomato; `огонь / вогонь / fire / 🔥` triggers a burst of sparks; **Super Chats** fire a 3× heart-snowball salvo!
 - Includes a **❄️ Test Snowball** button right in the studio.
 
@@ -97,7 +97,7 @@ Enable/disable on the fly inside the **❄️ Themes & Games** dialog (works wit
 
 ## Installation
 
-1. Download **`MotoTube-v1.3.2.apk`** from the [Releases](https://github.com/Santolege/MotoTube/releases) page.
+1. Download **`MotoTube-v1.4.0.apk`** from the [Releases](https://github.com/Santolege/MotoTube/releases) page.
 2. On your Motorola / Android device, allow **Install unknown apps** for your browser or file manager.
 3. Tap the downloaded APK and select **Install**.
 4. Grant **Camera** and **Microphone** permissions when opening the Live Streaming Studio.
@@ -128,6 +128,6 @@ The compiled APK will be generated at `app/build/outputs/apk/debug/app-debug.apk
 ## Author & License
 
 - **Author**: [Santolege](https://github.com/Santolege)
-- **Version**: 1.3.2
+- **Version**: 1.4.0
 - **Year**: 2026
 - **License**: [MIT License](LICENSE)

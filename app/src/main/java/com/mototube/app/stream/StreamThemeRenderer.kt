@@ -7,7 +7,9 @@ import android.graphics.LinearGradient
 import android.graphics.Paint
 import android.graphics.Path
 import android.graphics.RadialGradient
+import android.graphics.RectF
 import android.graphics.Shader
+import android.graphics.Typeface
 import kotlin.math.PI
 import kotlin.math.cos
 import kotlin.math.sin
@@ -16,16 +18,17 @@ import kotlin.random.Random
 enum class StreamOverlayTheme(
     val id: String,
     val titleRu: String,
-    val isAnimated: Boolean
+    val isAnimated: Boolean,
+    val isWinter: Boolean = false
 ) {
-    NONE("none", "Без оформления (Выкл)", false),
-    NEW_YEAR_SPRUCE_SNOW("ny_spruce_snow", "🎄 Еловые ветки, игрушки и мелкий снег", true),
-    NEW_YEAR_SNOWFLAKES("ny_snowflakes", "❄️ Снежная метель (летящие снежинки)", true),
-    NEW_YEAR_GARLAND("ny_garland", "✨ Новогодняя гирлянда и золотые искры", true),
-    NEW_YEAR_INTERACTIVE_DRIFT("ny_interactive_drift", "⛄ Интерактивный сугроб (смахивай рукой!)", true),
-    NEON_CYBER("neon_cyber", "🎮 Неон / Киберпанк (пульсация)", true),
-    FIRE_LIVE("fire_live", "🔥 Огненный эфир (искры снизу)", true),
-    CINEMA_FRAME("cinema_frame", "🎬 Студийная рамка (видоискатель)", false);
+    NONE("none", "Без оформления (Выкл)", false, false),
+    NEW_YEAR_SPRUCE_SNOW("ny_spruce_snow", "🎄 Еловые ветки, игрушки и мелкий снег", true, true),
+    NEW_YEAR_SNOWFLAKES("ny_snowflakes", "❄️ Снежная метель (летящие снежинки)", true, true),
+    NEW_YEAR_GARLAND("ny_garland", "✨ Новогодняя гирлянда и золотые искры", true, true),
+    NEW_YEAR_INTERACTIVE_DRIFT("ny_interactive_drift", "⛄ Интерактивный сугроб (смахивай рукой!)", true, true),
+    NEON_CYBER("neon_cyber", "🎮 Неон / Киберпанк (пульсация)", true, false),
+    FIRE_LIVE("fire_live", "🔥 Огненный эфир (искры снизу)", true, false),
+    CINEMA_FRAME("cinema_frame", "🎬 Студийная рамка (видоискатель)", false, false);
 
     companion object {
         fun fromId(id: String?): StreamOverlayTheme =
@@ -52,7 +55,7 @@ class StreamThemeRenderer(
         val targetX: Float,
         val targetY: Float,
         var progress: Float = 0f,
-        val speed: Float = 0.085f
+        val speed: Float = 0.09f
     )
 
     private data class ImpactSplat(
@@ -61,7 +64,7 @@ class StreamThemeRenderer(
         val x: Float,
         var y: Float,
         val radius: Float,
-        var alpha: Int = 245,
+        var alpha: Int = 248,
         var age: Int = 0,
         val seed: Int = 0
     )
@@ -75,6 +78,7 @@ class StreamThemeRenderer(
         var alpha: Int,
         val color: Int
     )
+
     private data class Particle(
         var x: Float,
         var y: Float,
@@ -88,30 +92,79 @@ class StreamThemeRenderer(
         var color: Int
     )
 
-    private val workBitmap: Bitmap = Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888)
-    private val canvas = Canvas(workBitmap)
-    private val paint = Paint(Paint.ANTI_ALIAS_FLAG)
+    // Scale factor relative to 480px minor axis so all graphics stay razor-sharp in portrait & landscape
+    private val s: Float = minOf(width, height) / 480f
+
+    // Double-buffered ping-pong bitmaps eliminate per-frame Bitmap.copy() GC allocations
+    private val buffers: Array<Bitmap> = arrayOf(
+        Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888),
+        Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888)
+    )
+    private val canvases: Array<Canvas> = arrayOf(Canvas(buffers[0]), Canvas(buffers[1]))
+    private var bufIdx = 0
+    private var canvas: Canvas = canvases[0]
+
+    // Pre-rendered static layer cache per theme (zero per-frame cost for rich pine branches, ornaments, icicles, etc.)
+    private var cachedStaticTheme: StreamOverlayTheme? = null
+    private var cachedStaticBitmap: Bitmap? = null
+
+    private val paint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG)
+    private val bitmapPaint = Paint(Paint.FILTER_BITMAP_FLAG)
     private val rnd = Random(2026)
 
-    private val snowParticles = ArrayList<Particle>(68)
-    private val flakeParticles = ArrayList<Particle>(32)
-    private val sparkParticles = ArrayList<Particle>(40)
-    private val burstParticles = ArrayList<Particle>(48)
+    private val snowParticles = ArrayList<Particle>(56)
+    private val flakeParticles = ArrayList<Particle>(24)
+    private val sparkParticles = ArrayList<Particle>(32)
+    private val burstParticles = ArrayList<Particle>(60)
     private val projectiles = ArrayList<Projectile>(16)
     private val splats = ArrayList<ImpactSplat>(16)
     private val heartParticles = ArrayList<HeartParticle>(48)
+
     private val textPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         color = Color.WHITE
-        textSize = 18f
-        isFakeBoldText = true
+        textSize = 20f * s
+        typeface = Typeface.create(Typeface.SANS_SERIF, Typeface.BOLD)
         textAlign = Paint.Align.CENTER
-        setShadowLayer(4f, 1f, 1f, Color.BLACK)
+        setShadowLayer(4f * s, 0f, 1.5f * s, Color.argb(210, 0, 0, 0))
     }
+
+    private val badgeTitlePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        color = Color.WHITE
+        textSize = 18.5f * s
+        typeface = Typeface.create(Typeface.SANS_SERIF, Typeface.BOLD)
+        textAlign = Paint.Align.LEFT
+        setShadowLayer(3f * s, 0f, 1f * s, Color.argb(180, 0, 20, 45))
+    }
+
+    private val badgeSubPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        color = Color.parseColor("#D8F3FF")
+        textSize = 12.8f * s
+        typeface = Typeface.create(Typeface.SANS_SERIF, Typeface.NORMAL)
+        textAlign = Paint.Align.LEFT
+    }
+
+    private val badgeCountPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        color = Color.parseColor("#0D3B66")
+        textSize = 15.5f * s
+        typeface = Typeface.create(Typeface.SANS_SERIF, Typeface.BOLD)
+        textAlign = Paint.Align.CENTER
+    }
+
+    private val rectF = RectF()
     private var tick = 0
+
+    @Volatile
+    private var snowballCount = 0
+    @Volatile
+    private var badgePulseFrames = 0
 
     fun launchInteractiveEffect(type: InteractiveEffectType, sender: String) {
         val w = width.toFloat()
         val h = height.toFloat()
+        if (type == InteractiveEffectType.SNOWBALL || type == InteractiveEffectType.HEART_SNOWBALL) {
+            snowballCount++
+            badgePulseFrames = 14
+        }
         if (type == InteractiveEffectType.FIRE_BURST) {
             synchronized(burstParticles) {
                 val fireColors = intArrayOf(
@@ -126,9 +179,9 @@ class StreamThemeRenderer(
                             Particle(
                                 x = w * (0.15f + rnd.nextFloat() * 0.7f),
                                 y = h * 0.92f,
-                                speedY = -(5f + rnd.nextFloat() * 8f),
-                                speedX = (rnd.nextFloat() - 0.5f) * 6f,
-                                size = 3f + rnd.nextFloat() * 5f,
+                                speedY = -(7f + rnd.nextFloat() * 10f) * s,
+                                speedX = (rnd.nextFloat() - 0.5f) * 8f * s,
+                                size = (4f + rnd.nextFloat() * 6f) * s,
                                 phase = rnd.nextFloat() * 6.28f,
                                 rotation = 0f,
                                 rotSpeed = 0f,
@@ -145,26 +198,27 @@ class StreamThemeRenderer(
         // Launch from left, right, or bottom edge toward the center (viewer throwing at streamer!)
         val side = rnd.nextInt(3)
         val sx = when (side) {
-            0 -> -20f
-            1 -> w + 20f
+            0 -> -28f * s
+            1 -> w + 28f * s
             else -> w * (0.2f + rnd.nextFloat() * 0.6f)
         }
         val sy = when (side) {
             0, 1 -> h * (0.35f + rnd.nextFloat() * 0.45f)
-            else -> h + 20f
+            else -> h + 28f * s
         }
-        val tx = w * (0.25f + rnd.nextFloat() * 0.50f)
-        val ty = h * (0.25f + rnd.nextFloat() * 0.42f)
+        val tx = w * (0.24f + rnd.nextFloat() * 0.52f)
+        val ty = h * (0.26f + rnd.nextFloat() * 0.42f)
 
         synchronized(projectiles) {
             if (projectiles.size < 14) {
-                projectiles.add(Projectile(type, sender.take(18), sx, sy, tx, ty))
+                projectiles.add(Projectile(type, sender.trim().trimStart('@').take(18), sx, sy, tx, ty))
             }
         }
     }
 
     fun hasActiveInteractiveEffects(): Boolean {
-        return synchronized(projectiles) { projectiles.isNotEmpty() } ||
+        return badgePulseFrames > 0 ||
+            synchronized(projectiles) { projectiles.isNotEmpty() } ||
             synchronized(splats) { splats.isNotEmpty() } ||
             synchronized(heartParticles) { heartParticles.isNotEmpty() } ||
             synchronized(burstParticles) { burstParticles.isNotEmpty() }
@@ -188,29 +242,26 @@ class StreamThemeRenderer(
             driftPausedUntilMs = now + 10_000L
             return
         }
-        // Gradual, smooth clearing (~8-10 waves to fully clear half screen)
         targetDriftLevel = (targetDriftLevel - 0.05f).coerceAtLeast(0f)
         if (targetDriftLevel <= 0.01f) {
             targetDriftLevel = 0f
-            // 10 seconds clear cooldown before snow starts piling up again
             driftPausedUntilMs = now + 10_000L
         }
-        // Spawn swirling carved snowflakes + fluffy puffs from the crest
         val topY = height * (1f - driftLevel.coerceAtLeast(0.06f))
         synchronized(burstParticles) {
-            repeat(14) { idx ->
-                if (burstParticles.size < 55) {
+            repeat(16) { idx ->
+                if (burstParticles.size < 60) {
                     burstParticles.add(
                         Particle(
                             x = rnd.nextFloat() * width,
-                            y = topY + (rnd.nextFloat() - 0.35f) * 32f,
-                            speedY = -(2.4f + rnd.nextFloat() * 4.5f),
-                            speedX = directionSign * (2.5f + rnd.nextFloat() * 5.5f) * (if (rnd.nextBoolean()) 1f else -0.7f),
-                            size = if (idx % 2 == 0) 6f + rnd.nextFloat() * 6f else 2.5f + rnd.nextFloat() * 4f,
+                            y = topY + (rnd.nextFloat() - 0.35f) * 44f * s,
+                            speedY = -(3.6f + rnd.nextFloat() * 6.5f) * s,
+                            speedX = directionSign * (3.8f + rnd.nextFloat() * 8f) * s * (if (rnd.nextBoolean()) 1f else -0.7f),
+                            size = if (idx % 2 == 0) (9f + rnd.nextFloat() * 9f) * s else (3.5f + rnd.nextFloat() * 5.5f) * s,
                             phase = rnd.nextFloat() * 6.28f,
                             rotation = rnd.nextFloat() * 360f,
                             rotSpeed = (rnd.nextFloat() - 0.5f) * 9f,
-                            alpha = 230,
+                            alpha = 238,
                             color = if (idx % 3 == 0) Color.parseColor("#D8F3FF") else Color.WHITE
                         )
                     )
@@ -225,69 +276,73 @@ class StreamThemeRenderer(
 
     private fun initParticles() {
         snowParticles.clear()
-        repeat(38) {
+        repeat(52) {
             snowParticles.add(
                 Particle(
                     x = rnd.nextFloat() * width,
                     y = rnd.nextFloat() * height,
-                    speedY = 1.3f + rnd.nextFloat() * 2.4f,
-                    speedX = (rnd.nextFloat() - 0.5f) * 0.7f,
-                    size = 1.4f + rnd.nextFloat() * 2.4f,
+                    speedY = (1.8f + rnd.nextFloat() * 3.4f) * s,
+                    speedX = (rnd.nextFloat() - 0.5f) * 1.1f * s,
+                    size = (2.0f + rnd.nextFloat() * 3.8f) * s,
                     phase = rnd.nextFloat() * 6.28f,
                     rotation = 0f,
                     rotSpeed = 0f,
-                    alpha = 165 + rnd.nextInt(90),
-                    color = Color.WHITE
+                    alpha = 150 + rnd.nextInt(105),
+                    color = if (it % 4 == 0) Color.parseColor("#D9F2FF") else Color.WHITE
                 )
             )
         }
 
         flakeParticles.clear()
-        repeat(16) {
+        repeat(22) {
             flakeParticles.add(
                 Particle(
                     x = rnd.nextFloat() * width,
                     y = rnd.nextFloat() * height,
-                    speedY = 1.1f + rnd.nextFloat() * 2.0f,
-                    speedX = (rnd.nextFloat() - 0.5f) * 1.1f,
-                    size = 5f + rnd.nextFloat() * 7.5f,
+                    speedY = (1.6f + rnd.nextFloat() * 2.8f) * s,
+                    speedX = (rnd.nextFloat() - 0.5f) * 1.5f * s,
+                    size = (8.5f + rnd.nextFloat() * 12.5f) * s,
                     phase = rnd.nextFloat() * 6.28f,
                     rotation = rnd.nextFloat() * 360f,
-                    rotSpeed = (rnd.nextFloat() - 0.5f) * 4.5f,
-                    alpha = 175 + rnd.nextInt(80),
-                    color = if (it % 3 == 0) Color.parseColor("#CCF0FF") else Color.WHITE
+                    rotSpeed = (rnd.nextFloat() - 0.5f) * 4.0f,
+                    alpha = 180 + rnd.nextInt(75),
+                    color = if (it % 3 == 0) Color.parseColor("#D4F1FF") else Color.WHITE
                 )
             )
         }
 
         sparkParticles.clear()
         val goldColors = intArrayOf(
+            Color.parseColor("#FFE082"),
             Color.parseColor("#FFD54F"),
             Color.parseColor("#FFAB00"),
-            Color.parseColor("#FF5252"),
-            Color.parseColor("#FFF59D")
+            Color.parseColor("#FFF8E1")
         )
-        repeat(24) {
+        repeat(30) {
             sparkParticles.add(
                 Particle(
                     x = rnd.nextFloat() * width,
                     y = rnd.nextFloat() * height,
-                    speedY = 1.5f + rnd.nextFloat() * 2.8f,
-                    speedX = (rnd.nextFloat() - 0.5f) * 1.2f,
-                    size = 1.6f + rnd.nextFloat() * 2.8f,
+                    speedY = (2.0f + rnd.nextFloat() * 3.6f) * s,
+                    speedX = (rnd.nextFloat() - 0.5f) * 1.6f * s,
+                    size = (2.8f + rnd.nextFloat() * 4.6f) * s,
                     phase = rnd.nextFloat() * 6.28f,
                     rotation = 0f,
                     rotSpeed = 0f,
-                    alpha = 175 + rnd.nextInt(80),
+                    alpha = 180 + rnd.nextInt(75),
                     color = goldColors[it % goldColors.size]
                 )
             )
         }
     }
 
-    fun renderFrame(theme: StreamOverlayTheme): Bitmap {
+    fun renderFrame(theme: StreamOverlayTheme, showSnowballPrompt: Boolean = theme.isWinter): Bitmap {
         tick++
-        workBitmap.eraseColor(Color.TRANSPARENT)
+        bufIdx = bufIdx xor 1
+        val outBmp = buffers[bufIdx]
+        canvas = canvases[bufIdx]
+        outBmp.eraseColor(Color.TRANSPARENT)
+
         when (theme) {
             StreamOverlayTheme.NONE -> Unit
             StreamOverlayTheme.NEW_YEAR_SPRUCE_SNOW -> drawSpruceAndSnow()
@@ -298,8 +353,118 @@ class StreamThemeRenderer(
             StreamOverlayTheme.FIRE_LIVE -> drawFireLive()
             StreamOverlayTheme.CINEMA_FRAME -> drawCinemaFrame()
         }
+
+        if (showSnowballPrompt && theme.isWinter) {
+            drawWinterSnowballButtonBadge()
+        }
         drawInteractiveEffects()
-        return workBitmap.copy(Bitmap.Config.ARGB_8888, false)
+        return outBmp
+    }
+
+    private fun getOrBuildStaticLayer(theme: StreamOverlayTheme, builder: (Canvas) -> Unit): Bitmap {
+        val existing = cachedStaticBitmap
+        if (cachedStaticTheme == theme && existing != null && !existing.isRecycled) {
+            return existing
+        }
+        existing?.let { if (!it.isRecycled) it.recycle() }
+        val bmp = Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888)
+        val c = Canvas(bmp)
+        builder(c)
+        cachedStaticTheme = theme
+        cachedStaticBitmap = bmp
+        return bmp
+    }
+
+    // Interactive on-stream call-to-action button badge for viewers when a winter theme is active
+    private fun drawWinterSnowballButtonBadge() {
+        val w = width.toFloat()
+        val h = height.toFloat()
+        val pulseBoost = if (badgePulseFrames > 0) {
+            badgePulseFrames--
+            1f + sin((badgePulseFrames / 14f) * PI).toFloat() * 0.08f
+        } else {
+            1f + sin(tick * 0.14).toFloat() * 0.015f
+        }
+
+        val pillW = (264f * s).coerceAtMost(w * 0.64f)
+        val pillH = 54f * s
+        val cx = w * 0.5f
+        val topY = if (width > height) h * 0.11f else h * 0.095f
+
+        canvas.save()
+        canvas.scale(pulseBoost, pulseBoost, cx, topY + pillH * 0.5f)
+
+        val left = cx - pillW * 0.5f
+        val right = cx + pillW * 0.5f
+        val bottom = topY + pillH
+        val corner = pillH * 0.5f
+
+        // Soft drop shadow
+        paint.style = Paint.Style.FILL
+        paint.shader = null
+        paint.color = Color.argb(95, 0, 12, 28)
+        rectF.set(left, topY + 3f * s, right, bottom + 3f * s)
+        canvas.drawRoundRect(rectF, corner, corner, paint)
+
+        // Frosted icy-blue glass pill background
+        rectF.set(left, topY, right, bottom)
+        paint.shader = LinearGradient(
+            left, topY, right, bottom,
+            intArrayOf(
+                Color.argb(210, 14, 65, 118),
+                Color.argb(215, 25, 118, 185),
+                Color.argb(210, 13, 71, 130)
+            ),
+            null,
+            Shader.TileMode.CLAMP
+        )
+        canvas.drawRoundRect(rectF, corner, corner, paint)
+        paint.shader = null
+
+        // Top glossy glass highlight strip
+        paint.color = Color.argb(55, 255, 255, 255)
+        rectF.set(left + 4f * s, topY + 2f * s, right - 4f * s, topY + pillH * 0.46f)
+        canvas.drawRoundRect(rectF, corner * 0.6f, corner * 0.6f, paint)
+
+        // Crisp luminous frost rim
+        paint.style = Paint.Style.STROKE
+        paint.strokeWidth = 2.0f * s
+        paint.color = Color.argb(215, 196, 238, 255)
+        rectF.set(left + 1f * s, topY + 1f * s, right - 1f * s, bottom - 1f * s)
+        canvas.drawRoundRect(rectF, corner, corner, paint)
+
+        // Left glowing snowball circle icon
+        val iconCx = left + 27f * s
+        val iconCy = topY + pillH * 0.5f
+        val iconR = 16.5f * s
+        paint.style = Paint.Style.FILL
+        paint.shader = RadialGradient(
+            iconCx - iconR * 0.25f, iconCy - iconR * 0.25f, iconR * 1.2f,
+            Color.WHITE,
+            Color.parseColor("#90CAF9"),
+            Shader.TileMode.CLAMP
+        )
+        canvas.drawCircle(iconCx, iconCy, iconR, paint)
+        paint.shader = null
+        drawDetailedSnowflakeOn(canvas, iconCx, iconCy, iconR * 0.62f, tick * 1.8f, 230, Color.parseColor("#0D47A1"))
+
+        // Text lines
+        val textX = left + 51f * s
+        canvas.drawText("КИНЬ СНЕЖОК!", textX, topY + 24f * s, badgeTitlePaint)
+        canvas.drawText("Жми ❤️ или пиши ❄️ / снег", textX, topY + 42.5f * s, badgeSubPaint)
+
+        // Live hit counter pill on right if >= 1 snowball thrown
+        if (snowballCount > 0) {
+            val cntR = 14.5f * s
+            val cntCx = right - 22f * s
+            val cntCy = topY + pillH * 0.5f
+            paint.style = Paint.Style.FILL
+            paint.color = Color.argb(235, 255, 255, 255)
+            canvas.drawCircle(cntCx, cntCy, cntR, paint)
+            canvas.drawText(snowballCount.coerceAtMost(999).toString(), cntCx, cntCy + 5.5f * s, badgeCountPaint)
+        }
+
+        canvas.restore()
     }
 
     private fun drawInteractiveEffects() {
@@ -312,8 +477,8 @@ class StreamThemeRenderer(
             while (iter.hasNext()) {
                 val sp = iter.next()
                 sp.age++
-                if (sp.age > 18) {
-                    sp.y += 0.9f
+                if (sp.age > 20) {
+                    sp.y += 1.2f * s
                     sp.alpha -= 6
                 }
                 if (sp.alpha <= 8) {
@@ -334,7 +499,7 @@ class StreamThemeRenderer(
                 val x = pr.startX + (pr.targetX - pr.startX) * t
                 val arcLift = sin(t * PI).toFloat() * (h * 0.14f)
                 val y = pr.startY + (pr.targetY - pr.startY) * t - arcLift
-                val radius = 10f + t * 30f
+                val radius = (14f + t * 44f) * s
 
                 drawProjectile(pr.type, x, y, radius)
 
@@ -348,7 +513,7 @@ class StreamThemeRenderer(
                                 sender = pr.sender,
                                 x = pr.targetX,
                                 y = pr.targetY,
-                                radius = 32f + rnd.nextFloat() * 10f,
+                                radius = (46f + rnd.nextFloat() * 14f) * s,
                                 seed = rnd.nextInt(1000)
                             )
                         )
@@ -365,9 +530,9 @@ class StreamThemeRenderer(
                 val hp = iter.next()
                 hp.x += hp.vx
                 hp.y += hp.vy
-                hp.vy += 0.15f
+                hp.vy += 0.22f * s
                 hp.alpha -= 8
-                if (hp.alpha <= 10 || hp.x < -30f || hp.x > w + 30f || hp.y > h + 30f) {
+                if (hp.alpha <= 10 || hp.x < -40f * s || hp.x > w + 40f * s || hp.y > h + 40f * s) {
                     iter.remove()
                 } else {
                     drawHeart(hp.x, hp.y, hp.size, hp.alpha, hp.color)
@@ -375,7 +540,7 @@ class StreamThemeRenderer(
             }
         }
 
-        // 4) Splash burst particles (snowflakes / sparks / tomato droplets) when theme != interactive drift
+        // 4) Splash burst particles
         if (burstParticles.isNotEmpty()) {
             synchronized(burstParticles) {
                 val iter = burstParticles.iterator()
@@ -383,15 +548,14 @@ class StreamThemeRenderer(
                     val bp = iter.next()
                     bp.x += bp.speedX
                     bp.y += bp.speedY
-                    bp.speedY += 0.24f
+                    bp.speedY += 0.34f * s
                     bp.speedX *= 0.96f
                     bp.rotation += bp.rotSpeed
-                    bp.alpha -= 10
-                    if (bp.alpha <= 10 || bp.x < -24f || bp.x > w + 24f || bp.y > h + 24f) {
+                    bp.alpha -= 9
+                    if (bp.alpha <= 10 || bp.x < -36f * s || bp.x > w + 36f * s || bp.y > h + 36f * s) {
                         iter.remove()
-                    } else if (bp.color == Color.WHITE && bp.size >= 5.5f) {
-                        paint.style = Paint.Style.STROKE
-                        drawDetailedSnowflake(bp.x, bp.y, bp.size, bp.rotation, bp.alpha, bp.color)
+                    } else if ((bp.color == Color.WHITE || bp.color == Color.parseColor("#D8F3FF")) && bp.size >= 8f * s) {
+                        drawDetailedSnowflakeOn(canvas, bp.x, bp.y, bp.size, bp.rotation, bp.alpha, bp.color)
                     } else {
                         paint.style = Paint.Style.FILL
                         paint.color = Color.argb(bp.alpha, Color.red(bp.color), Color.green(bp.color), Color.blue(bp.color))
@@ -406,27 +570,36 @@ class StreamThemeRenderer(
         paint.style = Paint.Style.FILL
         when (type) {
             InteractiveEffectType.SNOWBALL, InteractiveEffectType.HEART_SNOWBALL -> {
-                // Soft icy halo
+                // Soft frosty aura
+                paint.color = Color.argb(75, 179, 229, 252)
+                canvas.drawCircle(x, y, r * 1.28f, paint)
+                // 3D shaded snowball sphere
                 paint.shader = RadialGradient(
-                    x - r * 0.25f, y - r * 0.25f, r * 1.15f,
-                    Color.WHITE,
-                    Color.parseColor("#B3E5FC"),
+                    x - r * 0.28f, y - r * 0.28f, r * 1.25f,
+                    intArrayOf(Color.WHITE, Color.parseColor("#E3F5FF"), Color.parseColor("#8CCBF0")),
+                    floatArrayOf(0f, 0.65f, 1f),
                     Shader.TileMode.CLAMP
                 )
                 canvas.drawCircle(x, y, r, paint)
                 paint.shader = null
-                paint.color = Color.argb(200, 255, 255, 255)
-                canvas.drawCircle(x - r * 0.3f, y - r * 0.3f, r * 0.32f, paint)
+                paint.color = Color.argb(215, 255, 255, 255)
+                canvas.drawCircle(x - r * 0.32f, y - r * 0.32f, r * 0.26f, paint)
                 if (type == InteractiveEffectType.HEART_SNOWBALL) {
-                    drawHeart(x, y, r * 0.55f, 240, Color.parseColor("#FF1744"))
+                    drawHeart(x, y, r * 0.55f, 245, Color.parseColor("#FF1744"))
                 }
             }
             InteractiveEffectType.TOMATO -> {
-                paint.color = Color.parseColor("#E53935")
+                paint.shader = RadialGradient(
+                    x - r * 0.25f, y - r * 0.25f, r * 1.2f,
+                    Color.parseColor("#FF5252"),
+                    Color.parseColor("#B71C1C"),
+                    Shader.TileMode.CLAMP
+                )
                 canvas.drawCircle(x, y, r, paint)
+                paint.shader = null
                 paint.color = Color.parseColor("#43A047")
-                canvas.drawCircle(x, y - r * 0.72f, r * 0.3f, paint)
-                paint.color = Color.argb(170, 255, 255, 255)
+                canvas.drawCircle(x, y - r * 0.72f, r * 0.28f, paint)
+                paint.color = Color.argb(180, 255, 255, 255)
                 canvas.drawCircle(x - r * 0.3f, y - r * 0.25f, r * 0.22f, paint)
             }
             InteractiveEffectType.FIRE_BURST -> Unit
@@ -438,19 +611,19 @@ class StreamThemeRenderer(
         val baseColor = if (sp.type == InteractiveEffectType.TOMATO) {
             Color.argb(sp.alpha, 229, 57, 53)
         } else {
-            Color.argb(sp.alpha, 248, 252, 255)
+            Color.argb(sp.alpha, 250, 253, 255)
         }
         val shadeColor = if (sp.type == InteractiveEffectType.TOMATO) {
-            Color.argb((sp.alpha * 0.75f).toInt(), 183, 28, 28)
+            Color.argb((sp.alpha * 0.78f).toInt(), 183, 28, 28)
         } else {
-            Color.argb((sp.alpha * 0.7f).toInt(), 187, 226, 250)
+            Color.argb((sp.alpha * 0.74f).toInt(), 178, 222, 248)
         }
         // Soft outer splat lobes
         paint.color = shadeColor
-        for (i in 0 until 8) {
-            val a = i * (PI / 4.0) + (sp.seed % 10) * 0.2
-            val dist = sp.radius * (0.55f + ((sp.seed + i * 31) % 40) / 100f)
-            val lr = sp.radius * (0.28f + ((sp.seed + i * 17) % 24) / 100f)
+        for (i in 0 until 9) {
+            val a = i * (2.0 * PI / 9.0) + (sp.seed % 10) * 0.2
+            val dist = sp.radius * (0.56f + ((sp.seed + i * 31) % 40) / 100f)
+            val lr = sp.radius * (0.26f + ((sp.seed + i * 17) % 24) / 100f)
             canvas.drawCircle(
                 sp.x + (cos(a) * dist).toFloat(),
                 sp.y + (sin(a) * dist).toFloat(),
@@ -458,14 +631,14 @@ class StreamThemeRenderer(
                 paint
             )
         }
-        // Main fluffy center splat
+        // Main fluffy snow center
         paint.color = baseColor
         canvas.drawCircle(sp.x, sp.y, sp.radius * 0.78f, paint)
         for (i in 0 until 6) {
             val a = i * (PI / 3.0) + 0.3
             canvas.drawCircle(
-                sp.x + (cos(a) * sp.radius * 0.45f).toFloat(),
-                sp.y + (sin(a) * sp.radius * 0.45f).toFloat(),
+                sp.x + (cos(a) * sp.radius * 0.44f).toFloat(),
+                sp.y + (sin(a) * sp.radius * 0.44f).toFloat(),
                 sp.radius * 0.42f,
                 paint
             )
@@ -475,36 +648,42 @@ class StreamThemeRenderer(
             drawHeart(sp.x, sp.y, sp.radius * 0.42f, sp.alpha, Color.parseColor("#FF1744"))
         }
 
-        // Sender badge label above splat
+        // Sender pill label above splat
         if (sp.sender.isNotBlank()) {
-            textPaint.alpha = sp.alpha
             val icon = when (sp.type) {
                 InteractiveEffectType.HEART_SNOWBALL -> "❤️"
                 InteractiveEffectType.TOMATO -> "🍅"
                 else -> "❄️"
             }
-            canvas.drawText("$icon ${sp.sender}", sp.x, sp.y - sp.radius * 0.95f, textPaint)
+            val label = "$icon ${sp.sender}"
+            val tw = textPaint.measureText(label)
+            val py = sp.y - sp.radius * 0.98f
+            paint.color = Color.argb((sp.alpha * 0.65f).toInt(), 10, 26, 48)
+            rectF.set(sp.x - tw * 0.5f - 12f * s, py - 20f * s, sp.x + tw * 0.5f + 12f * s, py + 7f * s)
+            canvas.drawRoundRect(rectF, 14f * s, 14f * s, paint)
+            textPaint.alpha = sp.alpha
+            canvas.drawText(label, sp.x, py, textPaint)
         }
     }
 
     private fun spawnImpactBurst(type: InteractiveEffectType, cx: Float, cy: Float) {
         synchronized(burstParticles) {
             val c = if (type == InteractiveEffectType.TOMATO) Color.parseColor("#FF5252") else Color.WHITE
-            repeat(14) { idx ->
-                if (burstParticles.size < 80) {
+            repeat(16) { idx ->
+                if (burstParticles.size < 84) {
                     val angle = rnd.nextFloat() * 6.28f
-                    val spd = 3f + rnd.nextFloat() * 6.5f
+                    val spd = (4.5f + rnd.nextFloat() * 9.5f) * s
                     burstParticles.add(
                         Particle(
                             x = cx,
                             y = cy,
-                            speedY = (sin(angle.toDouble()) * spd - 2.0).toFloat(),
+                            speedY = (sin(angle.toDouble()) * spd - 3.0 * s).toFloat(),
                             speedX = (cos(angle.toDouble()) * spd).toFloat(),
-                            size = if (c == Color.WHITE && idx % 2 == 0) 6f + rnd.nextFloat() * 5f else 2.5f + rnd.nextFloat() * 4f,
+                            size = if (c == Color.WHITE && idx % 2 == 0) (9f + rnd.nextFloat() * 7.5f) * s else (3.5f + rnd.nextFloat() * 5.5f) * s,
                             phase = 0f,
                             rotation = rnd.nextFloat() * 360f,
                             rotSpeed = (rnd.nextFloat() - 0.5f) * 10f,
-                            alpha = 245,
+                            alpha = 248,
                             color = c
                         )
                     )
@@ -521,14 +700,14 @@ class StreamThemeRenderer(
                 repeat(10) { idx ->
                     if (heartParticles.size < 48) {
                         val angle = rnd.nextFloat() * 6.28f
-                        val spd = 2.5f + rnd.nextFloat() * 5.5f
+                        val spd = (3.5f + rnd.nextFloat() * 7.5f) * s
                         heartParticles.add(
                             HeartParticle(
                                 x = cx,
                                 y = cy,
                                 vx = (cos(angle.toDouble()) * spd).toFloat(),
-                                vy = (sin(angle.toDouble()) * spd - 3.5).toFloat(),
-                                size = 7f + rnd.nextFloat() * 7f,
+                                vy = (sin(angle.toDouble()) * spd - 5.0 * s).toFloat(),
+                                size = (10f + rnd.nextFloat() * 10f) * s,
                                 alpha = 250,
                                 color = colors[idx % colors.size]
                             )
@@ -550,144 +729,238 @@ class StreamThemeRenderer(
         canvas.drawPath(path, paint)
     }
 
-    // 1. 🎄 Spruce branches with ornaments + fine falling snow
+    // 1. 🎄 Lush HD Spruce Branches, 3D Glass Ornaments & Soft Falling Snow
     private fun drawSpruceAndSnow() {
         val w = width.toFloat()
         val h = height.toFloat()
 
-        // Falling fine snow across the whole screen
+        // Falling 2-depth bokeh snow behind branches
         paint.style = Paint.Style.FILL
         for (p in snowParticles) {
             p.y += p.speedY
-            p.x += p.speedX + sin(tick * 0.08 + p.phase).toFloat() * 0.7f
-            if (p.y > h + 6f) {
-                p.y = -6f
+            p.x += p.speedX + sin(tick * 0.08 + p.phase).toFloat() * 1.1f * s
+            if (p.y > h + 10f * s) {
+                p.y = -10f * s
                 p.x = rnd.nextFloat() * w
             }
-            if (p.x < -6f) p.x = w + 6f
-            if (p.x > w + 6f) p.x = -6f
-            paint.color = Color.argb(p.alpha, 255, 255, 255)
+            if (p.x < -10f * s) p.x = w + 10f * s
+            if (p.x > w + 10f * s) p.x = -10f * s
+            // Soft outer halo for larger flakes
+            if (p.size > 3.6f * s) {
+                paint.color = Color.argb((p.alpha * 0.30f).toInt(), 200, 238, 255)
+                canvas.drawCircle(p.x, p.y, p.size * 1.75f, paint)
+            }
+            paint.color = Color.argb(p.alpha, Color.red(p.color), Color.green(p.color), Color.blue(p.color))
             canvas.drawCircle(p.x, p.y, p.size, paint)
         }
 
-        // Top-left & Top-right spruce branches
-        drawSpruceCorner(0f, 0f, 1f, 1f)
-        drawSpruceCorner(w, 0f, -1f, 1f)
-        // Bottom-left & Bottom-right spruce branches
-        drawSpruceCorner(0f, h, 1f, -1f)
-        drawSpruceCorner(w, h, -1f, -1f)
+        // Pre-rendered HD spruce boughs + 3D metallic glass baubles + frosty frame
+        val staticLayer = getOrBuildStaticLayer(StreamOverlayTheme.NEW_YEAR_SPRUCE_SNOW) { c ->
+            buildSpruceStaticLayer(c)
+        }
+        canvas.drawBitmap(staticLayer, 0f, 0f, bitmapPaint)
 
-        // Subtle frosty border glow
-        paint.style = Paint.Style.STROKE
-        paint.strokeWidth = 4f
-        paint.color = Color.argb(120, 210, 245, 255)
-        canvas.drawRect(2f, 2f, w - 2f, h - 2f, paint)
+        // Animated twinkling warm fairy lights tucked into all 4 corners
+        val armLen = minOf(width, height) * 0.34f
+        drawCornerLights(0f, 0f, 1f, 1f, armLen, 0)
+        drawCornerLights(w, 0f, -1f, 1f, armLen, 1)
+        drawCornerLights(0f, h, 1f, -1f, armLen, 2)
+        drawCornerLights(w, h, -1f, -1f, armLen, 3)
     }
 
-    private fun drawSpruceCorner(cx: Float, cy: Float, dirX: Float, dirY: Float) {
-        val armLen = minOf(width, height) * 0.34f
-        // Draw 3 layered boughs radiating from corner
-        val angles = floatArrayOf(12f, 38f, 68f)
-        val greens = intArrayOf(
-            Color.parseColor("#0B4F24"),
-            Color.parseColor("#146B33"),
-            Color.parseColor("#1E8742")
-        )
-        paint.style = Paint.Style.STROKE
-        paint.strokeCap = Paint.Cap.ROUND
+    private fun buildSpruceStaticLayer(c: Canvas) {
+        val w = width.toFloat()
+        val h = height.toFloat()
+        val p = Paint(Paint.ANTI_ALIAS_FLAG)
 
+        // Soft frosty vignette border
+        val border = minOf(w, h) * 0.045f
+        p.style = Paint.Style.FILL
+        p.shader = LinearGradient(0f, 0f, 0f, border, Color.argb(90, 200, 238, 255), Color.TRANSPARENT, Shader.TileMode.CLAMP)
+        c.drawRect(0f, 0f, w, border, p)
+        p.shader = LinearGradient(0f, h, 0f, h - border, Color.argb(90, 200, 238, 255), Color.TRANSPARENT, Shader.TileMode.CLAMP)
+        c.drawRect(0f, h - border, w, h, p)
+        p.shader = null
+
+        drawSpruceCornerStatic(c, p, 0f, 0f, 1f, 1f)
+        drawSpruceCornerStatic(c, p, w, 0f, -1f, 1f)
+        drawSpruceCornerStatic(c, p, 0f, h, 1f, -1f)
+        drawSpruceCornerStatic(c, p, w, h, -1f, -1f)
+
+        // Subtle crystalline frame line
+        p.style = Paint.Style.STROKE
+        p.strokeWidth = 2.5f * s
+        p.color = Color.argb(115, 220, 248, 255)
+        c.drawRect(2f * s, 2f * s, w - 2f * s, h - 2f * s, p)
+    }
+
+    private fun drawSpruceCornerStatic(c: Canvas, p: Paint, cx: Float, cy: Float, dirX: Float, dirY: Float) {
+        val armLen = minOf(width, height) * 0.35f
+        val angles = floatArrayOf(8f, 26f, 46f, 68f, 82f)
+        val shadowGreen = Color.parseColor("#062A14")
+        val darkGreens = intArrayOf(
+            Color.parseColor("#0C4621"),
+            Color.parseColor("#13612F"),
+            Color.parseColor("#1B7D3E"),
+            Color.parseColor("#24964B")
+        )
+        p.style = Paint.Style.STROKE
+        p.strokeCap = Paint.Cap.ROUND
+
+        // Pass 1: Soft dark shadow boughs for depth
         for (b in angles.indices) {
             val rad = Math.toRadians(angles[b].toDouble())
-            val ex = cx + dirX * (cos(rad) * armLen).toFloat()
-            val ey = cy + dirY * (sin(rad) * armLen).toFloat()
+            val len = armLen * (if (b % 2 == 0) 1.02f else 0.84f)
+            val ex = cx + dirX * (cos(rad) * len).toFloat()
+            val ey = cy + dirY * (sin(rad) * len).toFloat()
+            p.color = Color.argb(140, 4, 24, 10)
+            p.strokeWidth = 10f * s
+            c.drawLine(cx, cy, ex, ey, p)
+        }
 
-            // Main twig
-            paint.color = Color.parseColor("#3E2723")
-            paint.strokeWidth = 4f
-            canvas.drawLine(cx, cy, ex, ey, paint)
+        // Pass 2: Layered crisp pine needles with frosted snow-dusted tips
+        for (b in angles.indices) {
+            val rad = Math.toRadians(angles[b].toDouble())
+            val len = armLen * (if (b % 2 == 0) 1.0f else 0.82f)
+            val ex = cx + dirX * (cos(rad) * len).toFloat()
+            val ey = cy + dirY * (sin(rad) * len).toFloat()
 
-            // Needles along twig
-            paint.color = greens[b % greens.size]
-            paint.strokeWidth = 3f
-            val steps = 11
-            for (s in 1..steps) {
-                val t = s / steps.toFloat()
+            // Woody twig core
+            p.color = Color.parseColor("#3E2723")
+            p.strokeWidth = 4.2f * s
+            c.drawLine(cx, cy, ex, ey, p)
+
+            val steps = 22
+            for (st in 1..steps) {
+                val t = st / steps.toFloat()
                 val bx = cx + (ex - cx) * t
                 val by = cy + (ey - cy) * t
-                val needleLen = (14f + (1f - t) * 12f)
-                val perp1 = rad + 0.85
-                val perp2 = rad - 0.85
-                canvas.drawLine(
-                    bx, by,
-                    bx + dirX * (cos(perp1) * needleLen).toFloat(),
-                    by + dirY * (sin(perp1) * needleLen).toFloat(),
-                    paint
-                )
-                canvas.drawLine(
-                    bx, by,
-                    bx + dirX * (cos(perp2) * needleLen).toFloat(),
-                    by + dirY * (sin(perp2) * needleLen).toFloat(),
-                    paint
-                )
+                val needleLen = (24f + (1f - t) * 20f) * s * (0.85f + (st % 3) * 0.1f)
+                val perp1 = rad + 0.78
+                val perp2 = rad - 0.78
+
+                // Shadow needle
+                p.color = shadowGreen
+                p.strokeWidth = 3.2f * s
+                c.drawLine(bx, by, bx + dirX * (cos(perp1) * needleLen).toFloat(), by + dirY * (sin(perp1) * needleLen).toFloat(), p)
+                c.drawLine(bx, by, bx + dirX * (cos(perp2) * needleLen).toFloat(), by + dirY * (sin(perp2) * needleLen).toFloat(), p)
+
+                // Lush emerald needle
+                p.color = darkGreens[(b + st) % darkGreens.size]
+                p.strokeWidth = 2.1f * s
+                val n1x = bx + dirX * (cos(perp1) * needleLen * 0.95f).toFloat()
+                val n1y = by + dirY * (sin(perp1) * needleLen * 0.95f).toFloat()
+                val n2x = bx + dirX * (cos(perp2) * needleLen * 0.95f).toFloat()
+                val n2y = by + dirY * (sin(perp2) * needleLen * 0.95f).toFloat()
+                c.drawLine(bx, by, n1x, n1y, p)
+                c.drawLine(bx, by, n2x, n2y, p)
+
+                // Delicate white frost dusting on outer tips
+                if (st % 3 == 0 && t > 0.35f) {
+                    p.color = Color.argb(170, 232, 248, 255)
+                    p.strokeWidth = 1.6f * s
+                    c.drawLine(bx + (n1x - bx) * 0.72f, by + (n1y - by) * 0.72f, n1x, n1y, p)
+                }
             }
         }
 
-        // Christmas baubles (ornaments)
-        val ornamentColors = intArrayOf(
-            Color.parseColor("#E53935"),
-            Color.parseColor("#FFB300"),
-            Color.parseColor("#29B6F6")
+        // Pass 3: Glossy 3D metallic Christmas baubles with RadialGradient lighting & gold caps
+        val baublePalettes = arrayOf(
+            intArrayOf(Color.parseColor("#FF8A80"), Color.parseColor("#E53935"), Color.parseColor("#7F0000")),
+            intArrayOf(Color.parseColor("#FFF59D"), Color.parseColor("#FFB300"), Color.parseColor("#8D5500")),
+            intArrayOf(Color.parseColor("#80D8FF"), Color.parseColor("#0288D1"), Color.parseColor("#013A63"))
         )
         val offsets = arrayOf(
-            Pair(0.24f, 0.08f),
-            Pair(0.11f, 0.22f),
-            Pair(0.21f, 0.19f)
+            Pair(0.58f, 0.22f),
+            Pair(0.24f, 0.56f),
+            Pair(0.46f, 0.45f)
         )
-        paint.style = Paint.Style.FILL
+        p.style = Paint.Style.FILL
         for (i in offsets.indices) {
-            val ox = cx + dirX * armLen * offsets[i].first * 3.2f
-            val oy = cy + dirY * armLen * offsets[i].second * 3.2f
-            val r = 9.5f - i * 1.2f
-            paint.color = ornamentColors[i]
-            canvas.drawCircle(ox, oy, r, paint)
-            // Gloss highlight
-            paint.color = Color.argb(180, 255, 255, 255)
-            canvas.drawCircle(ox - r * 0.3f, oy - r * 0.3f, r * 0.28f, paint)
-        }
+            val ox = cx + dirX * armLen * offsets[i].first
+            val oy = cy + dirY * armLen * offsets[i].second
+            val r = (16.5f - i * 2.0f) * s
 
-        // Twinkling fairy light dots
-        val blink = (sin(tick * 0.35 + cx + cy) * 0.5 + 0.5).toFloat()
-        val glowAlpha = (120 + blink * 135).toInt().coerceIn(0, 255)
-        paint.color = Color.argb(glowAlpha, 255, 241, 118)
-        canvas.drawCircle(cx + dirX * armLen * 0.45f, cy + dirY * armLen * 0.28f, 4.5f, paint)
-        paint.color = Color.argb(255 - glowAlpha / 2, 255, 82, 82)
-        canvas.drawCircle(cx + dirX * armLen * 0.22f, cy + dirY * armLen * 0.52f, 4.2f, paint)
+            // Soft drop shadow behind ornament
+            p.shader = null
+            p.color = Color.argb(110, 0, 0, 0)
+            c.drawCircle(ox + 2f * s, oy + 3f * s, r * 1.04f, p)
+
+            // Gold ornament cap
+            p.color = Color.parseColor("#FFD54F")
+            c.drawRect(ox - r * 0.24f, oy - r * 1.15f, ox + r * 0.24f, oy - r * 0.82f, p)
+
+            // 3D sphere shading
+            p.shader = RadialGradient(
+                ox - r * 0.32f, oy - r * 0.32f, r * 1.35f,
+                baublePalettes[i],
+                floatArrayOf(0f, 0.52f, 1f),
+                Shader.TileMode.CLAMP
+            )
+            c.drawCircle(ox, oy, r, p)
+            p.shader = null
+
+            // Specular glass highlight
+            p.color = Color.argb(210, 255, 255, 255)
+            c.drawCircle(ox - r * 0.34f, oy - r * 0.34f, r * 0.24f, p)
+            p.color = Color.argb(110, 255, 255, 255)
+            c.drawCircle(ox - r * 0.14f, oy - r * 0.52f, r * 0.10f, p)
+        }
     }
 
-    // 2. ❄️ Flying carved snowflakes + icy frost edges
+    private fun drawCornerLights(cx: Float, cy: Float, dirX: Float, dirY: Float, armLen: Float, idx: Int) {
+        val blink1 = (sin(tick * 0.24 + idx * 1.5) * 0.5 + 0.5).toFloat()
+        val blink2 = (sin(tick * 0.24 + idx * 1.5 + 2.2) * 0.5 + 0.5).toFloat()
+
+        val x1 = cx + dirX * armLen * 0.42f
+        val y1 = cy + dirY * armLen * 0.24f
+        drawWarmGlowDot(x1, y1, 6.5f * s, Color.parseColor("#FFE082"), blink1)
+
+        val x2 = cx + dirX * armLen * 0.20f
+        val y2 = cy + dirY * armLen * 0.48f
+        drawWarmGlowDot(x2, y2, 6.0f * s, Color.parseColor("#FF8A80"), blink2)
+    }
+
+    private fun drawWarmGlowDot(x: Float, y: Float, r: Float, color: Int, pulse: Float) {
+        paint.style = Paint.Style.FILL
+        paint.color = Color.argb((65 * pulse).toInt(), Color.red(color), Color.green(color), Color.blue(color))
+        canvas.drawCircle(x, y, r * 2.5f, paint)
+        paint.color = Color.argb((140 * pulse).toInt(), Color.red(color), Color.green(color), Color.blue(color))
+        canvas.drawCircle(x, y, r * 1.4f, paint)
+        paint.color = Color.argb((170 + 85 * pulse).toInt(), 255, 255, 245)
+        canvas.drawCircle(x, y, r * 0.65f, paint)
+    }
+
+    // 2. ❄️ HD Snowflakes Blizzard + Frosted Icicles Border
     private fun drawSnowflakesBlizzard() {
         val w = width.toFloat()
         val h = height.toFloat()
 
-        // Frosty translucent vignette edges
-        val borderThick = minOf(w, h) * 0.055f
-        paint.style = Paint.Style.FILL
-        paint.shader = LinearGradient(0f, 0f, 0f, borderThick, Color.argb(135, 179, 229, 252), Color.TRANSPARENT, Shader.TileMode.CLAMP)
-        canvas.drawRect(0f, 0f, w, borderThick, paint)
-        paint.shader = LinearGradient(0f, h, 0f, h - borderThick, Color.argb(135, 179, 229, 252), Color.TRANSPARENT, Shader.TileMode.CLAMP)
-        canvas.drawRect(0f, h - borderThick, w, h, paint)
-        paint.shader = LinearGradient(0f, 0f, borderThick, 0f, Color.argb(115, 179, 229, 252), Color.TRANSPARENT, Shader.TileMode.CLAMP)
-        canvas.drawRect(0f, 0f, borderThick, h, paint)
-        paint.shader = LinearGradient(w, 0f, w - borderThick, 0f, Color.argb(115, 179, 229, 252), Color.TRANSPARENT, Shader.TileMode.CLAMP)
-        canvas.drawRect(w - borderThick, 0f, w, h, paint)
-        paint.shader = null
+        val staticLayer = getOrBuildStaticLayer(StreamOverlayTheme.NEW_YEAR_SNOWFLAKES) { c ->
+            buildBlizzardStaticLayer(c)
+        }
+        canvas.drawBitmap(staticLayer, 0f, 0f, bitmapPaint)
 
-        // Rotating 6-arm snowflakes
-        paint.style = Paint.Style.STROKE
-        paint.strokeCap = Paint.Cap.ROUND
+        // Fine drifting background snow dust
+        paint.style = Paint.Style.FILL
+        for (i in 0 until snowParticles.size / 2) {
+            val p = snowParticles[i]
+            p.y += p.speedY * 0.85f
+            p.x += p.speedX + sin(tick * 0.06 + p.phase).toFloat() * 1.2f * s
+            if (p.y > h + 8f * s) {
+                p.y = -8f * s
+                p.x = rnd.nextFloat() * w
+            }
+            if (p.x < -8f * s) p.x = w + 8f * s
+            if (p.x > w + 8f * s) p.x = -8f * s
+            paint.color = Color.argb((p.alpha * 0.72f).toInt(), 235, 248, 255)
+            canvas.drawCircle(p.x, p.y, p.size * 0.85f, paint)
+        }
+
+        // Crisp ornate rotating 6-arm crystalline snowflakes
         for (p in flakeParticles) {
             p.y += p.speedY
-            p.x += p.speedX + sin(tick * 0.06 + p.phase).toFloat() * 1.4f
+            p.x += p.speedX + sin(tick * 0.055 + p.phase).toFloat() * 1.8f * s
             p.rotation += p.rotSpeed
             if (p.y > h + p.size) {
                 p.y = -p.size
@@ -695,144 +968,207 @@ class StreamThemeRenderer(
             }
             if (p.x < -p.size) p.x = w + p.size
             if (p.x > w + p.size) p.x = -p.size
-            drawDetailedSnowflake(p.x, p.y, p.size, p.rotation, p.alpha, p.color)
+            drawDetailedSnowflakeOn(canvas, p.x, p.y, p.size, p.rotation, p.alpha, p.color)
         }
     }
 
-    private fun drawSnowflake(cx: Float, cy: Float, radius: Float, angleDeg: Float, alpha: Int, color: Int) {
-        paint.color = Color.argb(alpha, Color.red(color), Color.green(color), Color.blue(color))
-        paint.strokeWidth = (radius * 0.14f).coerceAtLeast(1.3f)
-        canvas.save()
-        canvas.translate(cx, cy)
-        canvas.rotate(angleDeg)
-        for (i in 0 until 6) {
-            val a = i * (PI / 3.0)
-            val ex = (cos(a) * radius).toFloat()
-            val ey = (sin(a) * radius).toFloat()
-            canvas.drawLine(0f, 0f, ex, ey, paint)
-            // Small side branches on each arm
-            val bx = ex * 0.6f
-            val by = ey * 0.6f
-            val branchLen = radius * 0.32f
-            canvas.drawLine(bx, by, bx + (cos(a + 0.65) * branchLen).toFloat(), by + (sin(a + 0.65) * branchLen).toFloat(), paint)
-            canvas.drawLine(bx, by, bx + (cos(a - 0.65) * branchLen).toFloat(), by + (sin(a - 0.65) * branchLen).toFloat(), paint)
+    private fun buildBlizzardStaticLayer(c: Canvas) {
+        val w = width.toFloat()
+        val h = height.toFloat()
+        val p = Paint(Paint.ANTI_ALIAS_FLAG)
+        val borderThick = minOf(w, h) * 0.065f
+
+        p.style = Paint.Style.FILL
+        p.shader = LinearGradient(0f, 0f, 0f, borderThick, Color.argb(145, 179, 229, 252), Color.TRANSPARENT, Shader.TileMode.CLAMP)
+        c.drawRect(0f, 0f, w, borderThick, p)
+        p.shader = LinearGradient(0f, h, 0f, h - borderThick, Color.argb(140, 179, 229, 252), Color.TRANSPARENT, Shader.TileMode.CLAMP)
+        c.drawRect(0f, h - borderThick, w, h, p)
+        p.shader = LinearGradient(0f, 0f, borderThick, 0f, Color.argb(115, 179, 229, 252), Color.TRANSPARENT, Shader.TileMode.CLAMP)
+        c.drawRect(0f, 0f, borderThick, h, p)
+        p.shader = LinearGradient(w, 0f, w - borderThick, 0f, Color.argb(115, 179, 229, 252), Color.TRANSPARENT, Shader.TileMode.CLAMP)
+        c.drawRect(w - borderThick, 0f, w, h, p)
+        p.shader = null
+
+        // Delicate glossy translucent icicles hanging along top border
+        val icicleCount = (w / (24f * s)).toInt().coerceIn(10, 28)
+        val step = w / icicleCount
+        val path = Path()
+        for (i in 0 until icicleCount) {
+            val ix = i * step + step * 0.5f
+            val iLen = (18f + ((i * 37 + 11) % 28)) * s
+            val halfW = (6f + ((i * 19) % 5)) * s
+            path.reset()
+            path.moveTo(ix - halfW, 0f)
+            path.quadTo(ix - halfW * 0.35f, iLen * 0.55f, ix, iLen)
+            path.quadTo(ix + halfW * 0.35f, iLen * 0.55f, ix + halfW, 0f)
+            path.close()
+            p.shader = LinearGradient(
+                ix, 0f, ix, iLen,
+                Color.argb(185, 240, 250, 255),
+                Color.argb(120, 144, 212, 250),
+                Shader.TileMode.CLAMP
+            )
+            c.drawPath(path, p)
+            p.shader = null
+            // Crisp specular streak on each icicle
+            p.style = Paint.Style.STROKE
+            p.strokeWidth = 1.4f * s
+            p.color = Color.argb(190, 255, 255, 255)
+            c.drawLine(ix - halfW * 0.2f, 2f * s, ix, iLen * 0.78f, p)
+            p.style = Paint.Style.FILL
         }
-        canvas.restore()
     }
 
-    // 3. ✨ Festive glowing garland around top/sides + falling gold sparkles
+    // 3. ✨ Lush Draped Festive Garland + Glowing Glass Bulbs + Gold Star Sparkles
     private fun drawGarlandAndGold() {
         val w = width.toFloat()
         val h = height.toFloat()
 
-        // Falling gold confetti sparkles
+        // Shimmering 4-point golden star sparkles drifting down
         paint.style = Paint.Style.FILL
         for (p in sparkParticles) {
-            p.y += p.speedY * 0.85f
-            p.x += sin(tick * 0.09 + p.phase).toFloat() * 1.1f
-            if (p.y > h + 6f) {
-                p.y = -6f
+            p.y += p.speedY * 0.8f
+            p.x += sin(tick * 0.08 + p.phase).toFloat() * 1.4f * s
+            if (p.y > h + 10f * s) {
+                p.y = -10f * s
                 p.x = rnd.nextFloat() * w
             }
-            val shimmer = (0.55f + 0.45f * sin(tick * 0.35 + p.phase).toFloat())
-            val a = (p.alpha * shimmer).toInt().coerceIn(40, 255)
-            paint.color = Color.argb(a, Color.red(p.color), Color.green(p.color), Color.blue(p.color))
-            canvas.drawCircle(p.x, p.y, p.size, paint)
+            val shimmer = (0.50f + 0.50f * sin(tick * 0.30 + p.phase).toFloat())
+            val a = (p.alpha * shimmer).toInt().coerceIn(45, 255)
+            drawFourPointStar(p.x, p.y, p.size * (0.9f + shimmer * 0.5f), a, p.color)
         }
 
-        // Top draped garland wire
-        val wirePath = Path()
-        val sag = 26f
-        wirePath.moveTo(0f, 8f)
-        wirePath.quadTo(w * 0.25f, sag + 14f, w * 0.5f, 10f)
-        wirePath.quadTo(w * 0.75f, sag + 14f, w, 8f)
-        paint.style = Paint.Style.STROKE
-        paint.strokeWidth = 3f
-        paint.color = Color.argb(210, 35, 35, 35)
-        canvas.drawPath(wirePath, paint)
+        // Pre-rendered pine garland & draped wire
+        val staticLayer = getOrBuildStaticLayer(StreamOverlayTheme.NEW_YEAR_GARLAND) { c ->
+            buildGarlandStaticLayer(c)
+        }
+        canvas.drawBitmap(staticLayer, 0f, 0f, bitmapPaint)
 
-        // Glowing colorful bulbs along top & bottom
+        // Glowing colorful glass bulbs draped along the garland
+        val sag = 34f * s
         val bulbColors = intArrayOf(
             Color.parseColor("#FF1744"),
             Color.parseColor("#FFD600"),
             Color.parseColor("#00E676"),
-            Color.parseColor("#2979FF"),
+            Color.parseColor("#29B6F6"),
             Color.parseColor("#FF9100")
         )
-        val count = 11
+        val count = 13
         paint.style = Paint.Style.FILL
         for (i in 0 until count) {
             val t = (i + 0.5f) / count.toFloat()
             val bx = w * t
             val wave = sin(t * PI * 2.0).toFloat()
-            val by = 10f + kotlin.math.abs(wave) * sag
+            val by = 14f * s + kotlin.math.abs(wave) * sag
             val c = bulbColors[i % bulbColors.size]
-            val pulse = (0.55f + 0.45f * sin(tick * 0.32 + i * 1.1).toFloat())
+            val pulse = (0.58f + 0.42f * sin(tick * 0.28 + i * 1.1).toFloat())
 
-            // Fast soft halo without per-frame RadialGradient allocation
-            paint.color = Color.argb((75 * pulse).toInt(), Color.red(c), Color.green(c), Color.blue(c))
-            canvas.drawCircle(bx, by, 13f * pulse, paint)
-            paint.color = Color.argb((130 * pulse).toInt(), Color.red(c), Color.green(c), Color.blue(c))
-            canvas.drawCircle(bx, by, 8f * pulse, paint)
+            // Smooth multi-ring bloom glow
+            paint.color = Color.argb((55 * pulse).toInt(), Color.red(c), Color.green(c), Color.blue(c))
+            canvas.drawCircle(bx, by, 24f * s * pulse, paint)
+            paint.color = Color.argb((115 * pulse).toInt(), Color.red(c), Color.green(c), Color.blue(c))
+            canvas.drawCircle(bx, by, 14f * s * pulse, paint)
 
-            // Bulb core
+            // Glass bulb core + specular dot
             paint.color = c
-            canvas.drawCircle(bx, by, 4.5f, paint)
-            paint.color = Color.argb(210, 255, 255, 255)
-            canvas.drawCircle(bx - 1.2f, by - 1.2f, 1.4f, paint)
+            canvas.drawCircle(bx, by, 7.2f * s, paint)
+            paint.color = Color.argb(225, 255, 255, 255)
+            canvas.drawCircle(bx - 2.0f * s, by - 2.0f * s, 2.3f * s, paint)
         }
     }
 
-    // 3b. ⛄ Interactive Snow Drift (slowly piles up to 50% screen, wave hand to sweep away gradually, 10s cycle)
+    private fun buildGarlandStaticLayer(c: Canvas) {
+        val w = width.toFloat()
+        val sag = 34f * s
+        val p = Paint(Paint.ANTI_ALIAS_FLAG)
+        p.strokeCap = Paint.Cap.ROUND
+
+        // Lush pine needles along the draped swag
+        val steps = 54
+        for (i in 0..steps) {
+            val t = i / steps.toFloat()
+            val gx = w * t
+            val gy = 10f * s + kotlin.math.abs(sin(t * PI * 2.0).toFloat()) * sag
+            p.style = Paint.Style.STROKE
+            p.strokeWidth = 2.6f * s
+            p.color = if (i % 2 == 0) Color.parseColor("#0D5226") else Color.parseColor("#1B7D3E")
+            val nLen = (16f + (i % 4) * 3f) * s
+            c.drawLine(gx, gy, gx - nLen * 0.45f, gy + nLen * 0.85f, p)
+            c.drawLine(gx, gy, gx + nLen * 0.45f, gy + nLen * 0.78f, p)
+        }
+
+        // Draped dark cord
+        val wirePath = Path()
+        wirePath.moveTo(0f, 10f * s)
+        wirePath.quadTo(w * 0.25f, sag + 22f * s, w * 0.5f, 12f * s)
+        wirePath.quadTo(w * 0.75f, sag + 22f * s, w, 10f * s)
+        p.style = Paint.Style.STROKE
+        p.strokeWidth = 3.5f * s
+        p.color = Color.argb(220, 32, 32, 32)
+        c.drawPath(wirePath, p)
+    }
+
+    private fun drawFourPointStar(cx: Float, cy: Float, r: Float, alpha: Int, color: Int) {
+        paint.style = Paint.Style.FILL
+        paint.color = Color.argb((alpha * 0.35f).toInt(), Color.red(color), Color.green(color), Color.blue(color))
+        canvas.drawCircle(cx, cy, r * 1.4f, paint)
+        paint.color = Color.argb(alpha, Color.red(color), Color.green(color), Color.blue(color))
+        val inner = r * 0.26f
+        val path = Path()
+        path.moveTo(cx, cy - r)
+        path.lineTo(cx + inner, cy - inner)
+        path.lineTo(cx + r, cy)
+        path.lineTo(cx + inner, cy + inner)
+        path.lineTo(cx, cy + r)
+        path.lineTo(cx - inner, cy + inner)
+        path.lineTo(cx - r, cy)
+        path.lineTo(cx - inner, cy - inner)
+        path.close()
+        canvas.drawPath(path, paint)
+    }
+
+    // 4. ⛄ Interactive HD 3-Layer Snow Drift (wave hand to sweep away gradually, 10s clear cycle)
     private fun drawInteractiveSnowDrift() {
         val w = width.toFloat()
         val h = height.toFloat()
         val now = android.os.SystemClock.elapsedRealtime()
 
-        // Gentle, natural accumulation (~45s to reach 50% height) unless in 10s clear cooldown
         if (now >= driftPausedUntilMs && now - lastWaveMs > 900L) {
             targetDriftLevel = (targetDriftLevel + 0.00095f).coerceAtMost(0.50f)
         }
-        // Smooth interpolation so both growing and sweeping look silky-smooth
         driftLevel += (targetDriftLevel - driftLevel) * 0.16f
         if (driftLevel < 0.002f && targetDriftLevel == 0f) driftLevel = 0f
 
-        // Soft frosty mist at very top edge
-        val topMist = h * 0.055f
-        paint.style = Paint.Style.FILL
-        paint.shader = LinearGradient(
-            0f, 0f, 0f, topMist,
-            Color.argb(95, 200, 236, 255),
-            Color.TRANSPARENT,
-            Shader.TileMode.CLAMP
-        )
-        canvas.drawRect(0f, 0f, w, topMist, paint)
-        paint.shader = null
+        val staticLayer = getOrBuildStaticLayer(StreamOverlayTheme.NEW_YEAR_INTERACTIVE_DRIFT) { c ->
+            val p = Paint(Paint.ANTI_ALIAS_FLAG)
+            val topMist = h * 0.06f
+            p.shader = LinearGradient(0f, 0f, 0f, topMist, Color.argb(105, 195, 234, 255), Color.TRANSPARENT, Shader.TileMode.CLAMP)
+            c.drawRect(0f, 0f, w, topMist, p)
+        }
+        canvas.drawBitmap(staticLayer, 0f, 0f, bitmapPaint)
 
-        val floorY = h * (1f - driftLevel) + 14f
+        val floorY = h * (1f - driftLevel) + 18f * s
 
-        // 1) Fine glowing snow dust (background depth layer)
+        // 1) Fine background snow dust
         paint.style = Paint.Style.FILL
         for (i in 0 until snowParticles.size / 2) {
             val p = snowParticles[i]
             p.y += p.speedY * 0.7f
-            p.x += p.speedX * 0.6f + sin(tick * 0.05 + p.phase).toFloat() * 0.7f
+            p.x += p.speedX * 0.6f + sin(tick * 0.05 + p.phase).toFloat() * 1.0f * s
             if (p.y > floorY) {
-                p.y = -6f
+                p.y = -8f * s
                 p.x = rnd.nextFloat() * w
             }
-            if (p.x < -6f) p.x = w + 6f
-            if (p.x > w + 6f) p.x = -6f
+            if (p.x < -8f * s) p.x = w + 8f * s
+            if (p.x > w + 8f * s) p.x = -8f * s
             paint.color = Color.argb((p.alpha * 0.75f).toInt(), 235, 248, 255)
             canvas.drawCircle(p.x, p.y, p.size * 0.85f, paint)
         }
 
-        // 2) Beautiful carved rotating 6-arm snowflakes with soft halo
-        paint.style = Paint.Style.STROKE
-        paint.strokeCap = Paint.Cap.ROUND
+        // 2) Ornate rotating 6-arm snowflakes
         for (p in flakeParticles) {
             p.y += p.speedY * 0.8f
-            p.x += p.speedX * 0.7f + sin(tick * 0.055 + p.phase).toFloat() * 1.3f
+            p.x += p.speedX * 0.7f + sin(tick * 0.055 + p.phase).toFloat() * 1.6f * s
             p.rotation += p.rotSpeed * 0.85f
             if (p.y > floorY) {
                 p.y = -p.size
@@ -840,85 +1176,52 @@ class StreamThemeRenderer(
             }
             if (p.x < -p.size) p.x = w + p.size
             if (p.x > w + p.size) p.x = -p.size
-            drawDetailedSnowflake(p.x, p.y, p.size, p.rotation, p.alpha, p.color)
+            drawDetailedSnowflakeOn(canvas, p.x, p.y, p.size, p.rotation, p.alpha, p.color)
         }
 
-        // 3) 3-layer fluffy sculpted snow drift at bottom (up to 50% screen height)
+        // 3) Silky 3-layer sculpted snow drift at bottom (up to 50% screen height)
         if (driftLevel > 0.004f) {
             val baseTopY = h * (1f - driftLevel)
             paint.style = Paint.Style.FILL
 
-            // Layer A (far back icy-blue ridge)
             drawSmoothSnowWave(
-                baseY = baseTopY - 6f,
-                amp1 = 15f, freq1 = 2.1f, phase1 = 0.4f,
-                amp2 = 7f, freq2 = 4.3f, phase2 = tick * 0.012f,
-                topColor = Color.argb(200, 195, 228, 252),
-                bottomColor = Color.argb(235, 155, 204, 240)
+                baseY = baseTopY - 8f * s,
+                amp1 = 22f * s, freq1 = 2.1f, phase1 = 0.4f,
+                amp2 = 10f * s, freq2 = 4.3f, phase2 = tick * 0.012f,
+                topColor = Color.argb(205, 192, 226, 252),
+                bottomColor = Color.argb(238, 150, 200, 238)
             )
-
-            // Layer B (mid soft powder ridge)
             drawSmoothSnowWave(
-                baseY = baseTopY + 8f,
-                amp1 = 13f, freq1 = 2.6f, phase1 = 2.1f,
-                amp2 = 6f, freq2 = 5.1f, phase2 = -tick * 0.015f,
-                topColor = Color.argb(235, 232, 245, 255),
-                bottomColor = Color.argb(248, 200, 228, 248)
+                baseY = baseTopY + 12f * s,
+                amp1 = 18f * s, freq1 = 2.6f, phase1 = 2.1f,
+                amp2 = 8f * s, freq2 = 5.1f, phase2 = -tick * 0.015f,
+                topColor = Color.argb(238, 232, 246, 255),
+                bottomColor = Color.argb(250, 198, 228, 248)
             )
-
-            // Layer C (front bright fluffy snow bank)
             val frontPath = drawSmoothSnowWave(
-                baseY = baseTopY + 20f,
-                amp1 = 11f, freq1 = 1.9f, phase1 = 4.0f,
-                amp2 = 5f, freq2 = 3.8f, phase2 = tick * 0.01f,
+                baseY = baseTopY + 28f * s,
+                amp1 = 15f * s, freq1 = 1.9f, phase1 = 4.0f,
+                amp2 = 7f * s, freq2 = 3.8f, phase2 = tick * 0.01f,
                 topColor = Color.argb(252, 255, 255, 255),
-                bottomColor = Color.argb(255, 232, 244, 255)
+                bottomColor = Color.argb(255, 232, 245, 255)
             )
 
-            // Bright crisp highlight rim along the front crest
+            // Crisp luminous snow crest rim
             paint.style = Paint.Style.STROKE
-            paint.strokeWidth = 3f
-            paint.color = Color.argb(235, 255, 255, 255)
+            paint.strokeWidth = 3.6f * s
+            paint.color = Color.argb(240, 255, 255, 255)
             canvas.drawPath(frontPath, paint)
 
-            // Twinkling ice crystal sparkles on the snow bank
-            paint.style = Paint.Style.FILL
+            // Twinkling 4-point ice crystal sparkles on snow bank
             val sparkleCount = (driftLevel * 44).toInt().coerceIn(4, 24)
-            for (s in 0 until sparkleCount) {
-                val sx = ((s * 97 + 23) % 100) / 100f * w
-                val sy = baseTopY + 26f + (((s * 53 + 17) % 100) / 100f) * (h - baseTopY - 30f).coerceAtLeast(10f)
-                val twinkle = (sin(tick * 0.28 + s * 1.7) * 0.5 + 0.5).toFloat()
-                if (twinkle > 0.55f) {
-                    val sa = ((twinkle - 0.55f) / 0.45f * 240f).toInt().coerceIn(0, 240)
-                    val sr = 1.6f + twinkle * 2.2f
-                    paint.color = Color.argb(sa, 255, 255, 255)
-                    canvas.drawCircle(sx, sy, sr, paint)
-                    paint.color = Color.argb(sa / 2, 180, 235, 255)
-                    canvas.drawCircle(sx, sy, sr * 2.0f, paint)
-                }
-            }
-        }
-
-        // 4) Swept-away swirling snowflakes & snow puffs
-        synchronized(burstParticles) {
-            val iter = burstParticles.iterator()
-            while (iter.hasNext()) {
-                val bp = iter.next()
-                bp.x += bp.speedX
-                bp.y += bp.speedY
-                bp.speedY += 0.22f
-                bp.speedX *= 0.97f
-                bp.rotation += bp.rotSpeed
-                bp.alpha -= 9
-                if (bp.alpha <= 10 || bp.x < -24f || bp.x > w + 24f || bp.y > h + 24f) {
-                    iter.remove()
-                } else if (bp.size >= 5.5f) {
-                    paint.style = Paint.Style.STROKE
-                    drawDetailedSnowflake(bp.x, bp.y, bp.size, bp.rotation, bp.alpha, bp.color)
-                } else {
-                    paint.style = Paint.Style.FILL
-                    paint.color = Color.argb(bp.alpha, 255, 255, 255)
-                    canvas.drawCircle(bp.x, bp.y, bp.size, paint)
+            for (i in 0 until sparkleCount) {
+                val sx = ((i * 97 + 23) % 100) / 100f * w
+                val sy = baseTopY + 34f * s + (((i * 53 + 17) % 100) / 100f) * (h - baseTopY - 40f * s).coerceAtLeast(12f * s)
+                val twinkle = (sin(tick * 0.28 + i * 1.7) * 0.5 + 0.5).toFloat()
+                if (twinkle > 0.52f) {
+                    val sa = ((twinkle - 0.52f) / 0.48f * 245f).toInt().coerceIn(0, 245)
+                    val sr = (3.0f + twinkle * 4.2f) * s
+                    drawFourPointStar(sx, sy, sr, sa, Color.WHITE)
                 }
             }
         }
@@ -934,7 +1237,7 @@ class StreamThemeRenderer(
         val w = width.toFloat()
         val h = height.toFloat()
         val path = Path()
-        val segs = 16
+        val segs = 24
         path.moveTo(0f, h)
         var prevX = 0f
         var prevY = baseY + sin(phase1.toDouble()).toFloat() * amp1 + cos(phase2.toDouble()).toFloat() * amp2
@@ -960,136 +1263,181 @@ class StreamThemeRenderer(
         return path
     }
 
-    private fun drawDetailedSnowflake(cx: Float, cy: Float, radius: Float, angleDeg: Float, alpha: Int, color: Int) {
+    private fun drawDetailedSnowflakeOn(
+        target: Canvas,
+        cx: Float,
+        cy: Float,
+        radius: Float,
+        angleDeg: Float,
+        alpha: Int,
+        color: Int
+    ) {
         val r = Color.red(color)
         val g = Color.green(color)
         val b = Color.blue(color)
-        // Soft icy glow behind snowflake
-        paint.style = Paint.Style.FILL
-        paint.color = Color.argb((alpha * 0.22f).toInt(), r, g, b)
-        canvas.drawCircle(cx, cy, radius * 1.15f, paint)
 
-        // Delicate 6-arm crystal with chevron branches + center dot (fast 1-pass for Android Go)
+        // Soft icy glow halo behind snowflake
+        paint.style = Paint.Style.FILL
+        paint.color = Color.argb((alpha * 0.18f).toInt(), r, g, b)
+        target.drawCircle(cx, cy, radius * 1.2f, paint)
+
+        // Ornate 6-arm crystal with dual chevron branches + hexagonal core
         paint.style = Paint.Style.STROKE
+        paint.strokeCap = Paint.Cap.ROUND
         paint.color = Color.argb(alpha, r, g, b)
-        paint.strokeWidth = (radius * 0.14f).coerceAtLeast(1.2f)
-        canvas.save()
-        canvas.translate(cx, cy)
-        canvas.rotate(angleDeg)
+        paint.strokeWidth = (radius * 0.125f).coerceAtLeast(1.4f * s)
+
+        target.save()
+        target.translate(cx, cy)
+        target.rotate(angleDeg)
         for (i in 0 until 6) {
             val a = i * (PI / 3.0)
             val ex = (cos(a) * radius).toFloat()
             val ey = (sin(a) * radius).toFloat()
-            canvas.drawLine(0f, 0f, ex, ey, paint)
+            target.drawLine(0f, 0f, ex, ey, paint)
 
-            val bx1 = ex * 0.65f
-            val by1 = ey * 0.65f
+            // Outer chevron branch
+            val bx1 = ex * 0.68f
+            val by1 = ey * 0.68f
             val len1 = radius * 0.30f
-            canvas.drawLine(bx1, by1, bx1 + (cos(a + 0.72) * len1).toFloat(), by1 + (sin(a + 0.72) * len1).toFloat(), paint)
-            canvas.drawLine(bx1, by1, bx1 + (cos(a - 0.72) * len1).toFloat(), by1 + (sin(a - 0.72) * len1).toFloat(), paint)
+            target.drawLine(bx1, by1, bx1 + (cos(a + 0.72) * len1).toFloat(), by1 + (sin(a + 0.72) * len1).toFloat(), paint)
+            target.drawLine(bx1, by1, bx1 + (cos(a - 0.72) * len1).toFloat(), by1 + (sin(a - 0.72) * len1).toFloat(), paint)
+
+            // Inner delicate branch for larger crystals
+            if (radius > 11f * s) {
+                val bx2 = ex * 0.38f
+                val by2 = ey * 0.38f
+                val len2 = radius * 0.22f
+                target.drawLine(bx2, by2, bx2 + (cos(a + 0.78) * len2).toFloat(), by2 + (sin(a + 0.78) * len2).toFloat(), paint)
+                target.drawLine(bx2, by2, bx2 + (cos(a - 0.78) * len2).toFloat(), by2 + (sin(a - 0.78) * len2).toFloat(), paint)
+            }
         }
         paint.style = Paint.Style.FILL
-        canvas.drawCircle(0f, 0f, radius * 0.16f, paint)
-        canvas.restore()
+        target.drawCircle(0f, 0f, radius * 0.15f, paint)
+        target.restore()
     }
 
-    // 4. 🎮 Cyberpunk / Neon pulsing frame
+    // 5. 🎮 Crisp Neon / Cyberpunk Pulsing Frame
     private fun drawNeonCyber() {
         val w = width.toFloat()
         val h = height.toFloat()
-        val pulse = (0.65f + 0.35f * sin(tick * 0.22).toFloat())
-        val pink = Color.argb((220 * pulse).toInt(), 255, 0, 128)
-        val cyan = Color.argb((220 * pulse).toInt(), 0, 229, 255)
+        val pulse = (0.68f + 0.32f * sin(tick * 0.20).toFloat())
+        val pink = Color.argb((235 * pulse).toInt(), 255, 0, 128)
+        val cyan = Color.argb((235 * pulse).toInt(), 0, 229, 255)
+        val pinkGlow = Color.argb((75 * pulse).toInt(), 255, 0, 128)
+        val cyanGlow = Color.argb((75 * pulse).toInt(), 0, 229, 255)
 
+        val pad = 10f * s
         paint.style = Paint.Style.STROKE
-        paint.strokeWidth = 6f
+        paint.strokeCap = Paint.Cap.ROUND
+
+        // Soft outer neon bloom
+        paint.strokeWidth = 14f * s
+        paint.shader = LinearGradient(0f, 0f, w, h, pinkGlow, cyanGlow, Shader.TileMode.CLAMP)
+        canvas.drawRect(pad, pad, w - pad, h - pad, paint)
+
+        // Sharp inner neon core
+        paint.strokeWidth = 4.2f * s
         paint.shader = LinearGradient(0f, 0f, w, h, pink, cyan, Shader.TileMode.CLAMP)
-        canvas.drawRect(6f, 6f, w - 6f, h - 6f, paint)
+        canvas.drawRect(pad, pad, w - pad, h - pad, paint)
         paint.shader = null
 
         // Glowing tech corners
-        val cLen = minOf(w, h) * 0.14f
-        paint.strokeWidth = 10f
+        val cLen = minOf(w, h) * 0.13f
+        val cPad = 14f * s
+        paint.strokeWidth = 7.5f * s
         paint.color = cyan
-        canvas.drawLine(10f, 10f, 10f + cLen, 10f, paint)
-        canvas.drawLine(10f, 10f, 10f, 10f + cLen, paint)
-        canvas.drawLine(w - 10f, h - 10f, w - 10f - cLen, h - 10f, paint)
-        canvas.drawLine(w - 10f, h - 10f, w - 10f, h - 10f - cLen, paint)
+        canvas.drawLine(cPad, cPad, cPad + cLen, cPad, paint)
+        canvas.drawLine(cPad, cPad, cPad, cPad + cLen, paint)
+        canvas.drawLine(w - cPad, h - cPad, w - cPad - cLen, h - cPad, paint)
+        canvas.drawLine(w - cPad, h - cPad, w - cPad, h - cPad - cLen, paint)
 
         paint.color = pink
-        canvas.drawLine(w - 10f, 10f, w - 10f - cLen, 10f, paint)
-        canvas.drawLine(w - 10f, 10f, w - 10f, 10f + cLen, paint)
-        canvas.drawLine(10f, h - 10f, 10f + cLen, h - 10f, paint)
-        canvas.drawLine(10f, h - 10f, 10f, h - 10f - cLen, paint)
+        canvas.drawLine(w - cPad, cPad, w - cPad - cLen, cPad, paint)
+        canvas.drawLine(w - cPad, cPad, w - cPad, cPad + cLen, paint)
+        canvas.drawLine(cPad, h - cPad, cPad + cLen, h - cPad, paint)
+        canvas.drawLine(cPad, h - cPad, cPad, h - cPad - cLen, paint)
     }
 
-    // 5. 🔥 Fiery Live Stream (red glow border + rising sparks)
+    // 6. 🔥 Fiery Live Stream (warm ember glow + luminous rising sparks)
     private fun drawFireLive() {
         val w = width.toFloat()
         val h = height.toFloat()
-        val pulse = (0.65f + 0.35f * sin(tick * 0.25).toFloat())
+        val pulse = (0.68f + 0.32f * sin(tick * 0.22).toFloat())
 
-        // Bottom warm ember glow
-        val glowH = h * 0.14f
+        val glowH = h * 0.16f
         paint.style = Paint.Style.FILL
         paint.shader = LinearGradient(
             0f, h, 0f, h - glowH,
-            Color.argb((130 * pulse).toInt(), 255, 61, 0),
-            Color.TRANSPARENT,
+            intArrayOf(
+                Color.argb((155 * pulse).toInt(), 255, 61, 0),
+                Color.argb((75 * pulse).toInt(), 255, 145, 0),
+                Color.TRANSPARENT
+            ),
+            null,
             Shader.TileMode.CLAMP
         )
         canvas.drawRect(0f, h - glowH, w, h, paint)
         paint.shader = null
 
-        // Rising embers
         for (p in sparkParticles) {
             p.y -= p.speedY * 1.15f
-            p.x += sin(tick * 0.1 + p.phase).toFloat() * 1.3f
+            p.x += sin(tick * 0.1 + p.phase).toFloat() * 1.8f * s
             if (p.y < h * 0.35f) {
-                p.y = h + 4f
+                p.y = h + 8f * s
                 p.x = rnd.nextFloat() * w
             }
             val fade = ((p.y - h * 0.35f) / (h * 0.65f)).coerceIn(0f, 1f)
-            val a = (240 * fade).toInt()
+            val a = (245 * fade).toInt()
+            // Soft ember bloom
+            paint.color = Color.argb((a * 0.35f).toInt(), 255, 87, 34)
+            canvas.drawCircle(p.x, p.y, p.size * 2.0f, paint)
             paint.color = Color.argb(a, Color.red(p.color), Color.green(p.color), Color.blue(p.color))
             canvas.drawCircle(p.x, p.y, p.size, paint)
         }
 
-        // Crisp crimson edge frame
         paint.style = Paint.Style.STROKE
-        paint.strokeWidth = 5f
+        paint.strokeWidth = 5.5f * s
         paint.color = Color.argb((210 * pulse).toInt(), 255, 23, 68)
-        canvas.drawRect(4f, 4f, w - 4f, h - 4f, paint)
+        canvas.drawRect(6f * s, 6f * s, w - 6f * s, h - 6f * s, paint)
     }
 
-    // 6. 🎬 Cinema / Studio viewfinder corners
+    // 7. 🎬 Crisp HD Studio Viewfinder Frame
     private fun drawCinemaFrame() {
-        val w = width.toFloat()
-        val h = height.toFloat()
-        val pad = 16f
-        val cLen = minOf(w, h) * 0.11f
+        val staticLayer = getOrBuildStaticLayer(StreamOverlayTheme.CINEMA_FRAME) { c ->
+            val w = width.toFloat()
+            val h = height.toFloat()
+            val pad = 22f * s
+            val cLen = minOf(w, h) * 0.11f
+            val p = Paint(Paint.ANTI_ALIAS_FLAG)
 
-        paint.style = Paint.Style.STROKE
-        paint.strokeWidth = 4f
-        paint.color = Color.argb(215, 255, 255, 255)
+            p.style = Paint.Style.STROKE
+            p.strokeCap = Paint.Cap.SQUARE
+            p.strokeWidth = 4.2f * s
+            p.color = Color.argb(225, 255, 255, 255)
 
-        // 4 viewfinder brackets
-        canvas.drawLine(pad, pad, pad + cLen, pad, paint)
-        canvas.drawLine(pad, pad, pad, pad + cLen, paint)
-        canvas.drawLine(w - pad, pad, w - pad - cLen, pad, paint)
-        canvas.drawLine(w - pad, pad, w - pad, pad + cLen, paint)
-        canvas.drawLine(pad, h - pad, pad + cLen, h - pad, paint)
-        canvas.drawLine(pad, h - pad, pad, h - pad - cLen, paint)
-        canvas.drawLine(w - pad, h - pad, w - pad - cLen, h - pad, paint)
-        canvas.drawLine(w - pad, h - pad, w - pad, h - pad - cLen, paint)
+            c.drawLine(pad, pad, pad + cLen, pad, p)
+            c.drawLine(pad, pad, pad, pad + cLen, p)
+            c.drawLine(w - pad, pad, w - pad - cLen, pad, p)
+            c.drawLine(w - pad, pad, w - pad, pad + cLen, p)
+            c.drawLine(pad, h - pad, pad + cLen, h - pad, p)
+            c.drawLine(pad, h - pad, pad, h - pad - cLen, p)
+            c.drawLine(w - pad, h - pad, w - pad - cLen, h - pad, p)
+            c.drawLine(w - pad, h - pad, w - pad, h - pad - cLen, p)
 
-        // Subtle outer hairline
-        paint.strokeWidth = 1.5f
-        paint.color = Color.argb(90, 255, 255, 255)
-        canvas.drawRect(pad * 0.5f, pad * 0.5f, w - pad * 0.5f, h - pad * 0.5f, paint)
+            p.strokeWidth = 1.6f * s
+            p.color = Color.argb(95, 255, 255, 255)
+            c.drawRect(pad * 0.55f, pad * 0.55f, w - pad * 0.55f, h - pad * 0.55f, p)
+        }
+        canvas.drawBitmap(staticLayer, 0f, 0f, bitmapPaint)
     }
 
     fun release() {
-        if (!workBitmap.isRecycled) workBitmap.recycle()
+        cachedStaticBitmap?.let { if (!it.isRecycled) it.recycle() }
+        cachedStaticBitmap = null
+        cachedStaticTheme = null
+        for (bmp in buffers) {
+            if (!bmp.isRecycled) bmp.recycle()
+        }
     }
 }

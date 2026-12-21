@@ -964,12 +964,17 @@ class StreamStudioActivity : AppCompatActivity(), ConnectChecker, SurfaceHolder.
             .setSingleChoiceItems(labels, checkedIdx) { d, which ->
                 val chosen = themes[which]
                 currentTheme = chosen
-                profile = profile.copy(overlayThemeId = chosen.id)
+                val enableGames = if (chosen.isWinter) true else profile.interactiveGamesEnabled
+                profile = profile.copy(overlayThemeId = chosen.id, interactiveGamesEnabled = enableGames)
                 MotoTubeApp.instance.store.saveStreamProfile(profile)
                 applyFilter(currentFilterIdx)
                 Toast.makeText(
                     this,
-                    if (chosen == StreamOverlayTheme.NONE) "Оформление отключено" else "Тема: ${chosen.titleRu}",
+                    when {
+                        chosen == StreamOverlayTheme.NONE -> "Оформление отключено"
+                        chosen.isWinter -> "Тема: ${chosen.titleRu}\n❄️ Кнопка-подсказка снежков активна (❤️ или «снег» в чат)"
+                        else -> "Тема: ${chosen.titleRu}"
+                    },
                     Toast.LENGTH_SHORT
                 ).show()
                 d.dismiss()
@@ -1014,7 +1019,8 @@ class StreamStudioActivity : AppCompatActivity(), ConnectChecker, SurfaceHolder.
         when {
             lower.contains("снеж") || lower.contains("снег") ||
                 lower.contains("сніж") || lower.contains("сніг") ||
-                lower.contains("snow") || lower.contains("❄") -> {
+                lower.contains("snow") || lower.contains("❄") ||
+                lower.contains("☃") || lower.contains("⛄") -> {
                 triggerInteractiveGameEffect(InteractiveEffectType.SNOWBALL, author)
             }
             lower.contains("лайк") || lower.contains("сердц") || lower.contains("сердеч") ||
@@ -1077,27 +1083,29 @@ class StreamStudioActivity : AppCompatActivity(), ConnectChecker, SurfaceHolder.
             imgFilter.setPosition(0f, 0f)
             themeFilter = imgFilter
 
-            val rw = if (profile.landscape) 426 else 240
-            val rh = if (profile.landscape) 240 else 426
+            val rw = if (profile.landscape) 854 else 480
+            val rh = if (profile.landscape) 480 else 854
             val renderer = StreamThemeRenderer(rw, rh)
             themeRenderer = renderer
 
-            // Draw initial frame immediately
-            imgFilter.setImage(renderer.renderFrame(theme))
+            val showWinterBadge = theme.isWinter && profile.interactiveGamesEnabled
+            // Draw initial HD frame immediately
+            imgFilter.setImage(renderer.renderFrame(theme, showWinterBadge))
 
             themeAnimJob = lifecycleScope.launch(Dispatchers.Default) {
                 var renderedEmptyAfterEffects = false
                 while (isActive && currentTheme == theme && !isBrbMode) {
                     val active = theme.isAnimated || renderer.hasActiveInteractiveEffects()
+                    val showBadgeNow = theme.isWinter && profile.interactiveGamesEnabled
                     if (active) {
                         renderedEmptyAfterEffects = false
-                        delay(100L) // Smooth 10 FPS tuned for 2 GB RAM Android Go (Unisoc T606)
-                        val bmp = runCatching { renderer.renderFrame(theme) }.getOrNull() ?: continue
+                        delay(85L) // Smooth ~12 FPS HD overlay with cached static layers & zero-copy double buffering
+                        val bmp = runCatching { renderer.renderFrame(theme, showBadgeNow) }.getOrNull() ?: continue
                         runCatching { imgFilter.setImage(bmp) }
                     } else {
                         if (!renderedEmptyAfterEffects) {
                             renderedEmptyAfterEffects = true
-                            val bmp = runCatching { renderer.renderFrame(theme) }.getOrNull()
+                            val bmp = runCatching { renderer.renderFrame(theme, showBadgeNow) }.getOrNull()
                             if (bmp != null) runCatching { imgFilter.setImage(bmp) }
                         }
                         delay(220L)
