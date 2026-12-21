@@ -481,7 +481,8 @@ class StreamStudioActivity : AppCompatActivity(), ConnectChecker, SurfaceHolder.
 
                 if (!profile.chatTtsEnabled) continue
                 speakAndWait(cleanText, msgLocale, "chat_m_${System.currentTimeMillis()}")
-                delay(500L)
+                // 4.5 second pause before reading the next comment
+                delay(4500L)
             }
         }
     }
