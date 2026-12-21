@@ -225,36 +225,36 @@ class StreamThemeRenderer(
 
     private fun initParticles() {
         snowParticles.clear()
-        repeat(68) {
+        repeat(38) {
             snowParticles.add(
                 Particle(
                     x = rnd.nextFloat() * width,
                     y = rnd.nextFloat() * height,
-                    speedY = 1.6f + rnd.nextFloat() * 3.2f,
-                    speedX = (rnd.nextFloat() - 0.5f) * 0.9f,
-                    size = 1.8f + rnd.nextFloat() * 3.2f,
+                    speedY = 1.3f + rnd.nextFloat() * 2.4f,
+                    speedX = (rnd.nextFloat() - 0.5f) * 0.7f,
+                    size = 1.4f + rnd.nextFloat() * 2.4f,
                     phase = rnd.nextFloat() * 6.28f,
                     rotation = 0f,
                     rotSpeed = 0f,
-                    alpha = 155 + rnd.nextInt(100),
+                    alpha = 165 + rnd.nextInt(90),
                     color = Color.WHITE
                 )
             )
         }
 
         flakeParticles.clear()
-        repeat(30) {
+        repeat(16) {
             flakeParticles.add(
                 Particle(
                     x = rnd.nextFloat() * width,
                     y = rnd.nextFloat() * height,
-                    speedY = 1.4f + rnd.nextFloat() * 2.6f,
-                    speedX = (rnd.nextFloat() - 0.5f) * 1.4f,
-                    size = 6f + rnd.nextFloat() * 11f,
+                    speedY = 1.1f + rnd.nextFloat() * 2.0f,
+                    speedX = (rnd.nextFloat() - 0.5f) * 1.1f,
+                    size = 5f + rnd.nextFloat() * 7.5f,
                     phase = rnd.nextFloat() * 6.28f,
                     rotation = rnd.nextFloat() * 360f,
-                    rotSpeed = (rnd.nextFloat() - 0.5f) * 5.5f,
-                    alpha = 170 + rnd.nextInt(85),
+                    rotSpeed = (rnd.nextFloat() - 0.5f) * 4.5f,
+                    alpha = 175 + rnd.nextInt(80),
                     color = if (it % 3 == 0) Color.parseColor("#CCF0FF") else Color.WHITE
                 )
             )
@@ -267,18 +267,18 @@ class StreamThemeRenderer(
             Color.parseColor("#FF5252"),
             Color.parseColor("#FFF59D")
         )
-        repeat(40) {
+        repeat(24) {
             sparkParticles.add(
                 Particle(
                     x = rnd.nextFloat() * width,
                     y = rnd.nextFloat() * height,
-                    speedY = 1.8f + rnd.nextFloat() * 3.5f,
-                    speedX = (rnd.nextFloat() - 0.5f) * 1.5f,
-                    size = 2.0f + rnd.nextFloat() * 3.8f,
+                    speedY = 1.5f + rnd.nextFloat() * 2.8f,
+                    speedX = (rnd.nextFloat() - 0.5f) * 1.2f,
+                    size = 1.6f + rnd.nextFloat() * 2.8f,
                     phase = rnd.nextFloat() * 6.28f,
                     rotation = 0f,
                     rotSpeed = 0f,
-                    alpha = 170 + rnd.nextInt(85),
+                    alpha = 175 + rnd.nextInt(80),
                     color = goldColors[it % goldColors.size]
                 )
             )
@@ -759,31 +759,27 @@ class StreamThemeRenderer(
             Color.parseColor("#2979FF"),
             Color.parseColor("#FF9100")
         )
-        val count = 13
+        val count = 11
         paint.style = Paint.Style.FILL
         for (i in 0 until count) {
             val t = (i + 0.5f) / count.toFloat()
             val bx = w * t
             val wave = sin(t * PI * 2.0).toFloat()
-            val by = 12f + kotlin.math.abs(wave) * sag
+            val by = 10f + kotlin.math.abs(wave) * sag
             val c = bulbColors[i % bulbColors.size]
             val pulse = (0.55f + 0.45f * sin(tick * 0.32 + i * 1.1).toFloat())
 
-            // Outer halo
-            paint.shader = RadialGradient(
-                bx, by, 18f * pulse,
-                Color.argb((150 * pulse).toInt(), Color.red(c), Color.green(c), Color.blue(c)),
-                Color.TRANSPARENT,
-                Shader.TileMode.CLAMP
-            )
-            canvas.drawCircle(bx, by, 18f * pulse, paint)
-            paint.shader = null
+            // Fast soft halo without per-frame RadialGradient allocation
+            paint.color = Color.argb((75 * pulse).toInt(), Color.red(c), Color.green(c), Color.blue(c))
+            canvas.drawCircle(bx, by, 13f * pulse, paint)
+            paint.color = Color.argb((130 * pulse).toInt(), Color.red(c), Color.green(c), Color.blue(c))
+            canvas.drawCircle(bx, by, 8f * pulse, paint)
 
             // Bulb core
             paint.color = c
-            canvas.drawCircle(bx, by, 5.5f, paint)
+            canvas.drawCircle(bx, by, 4.5f, paint)
             paint.color = Color.argb(210, 255, 255, 255)
-            canvas.drawCircle(bx - 1.5f, by - 1.5f, 1.8f, paint)
+            canvas.drawCircle(bx - 1.2f, by - 1.2f, 1.4f, paint)
         }
     }
 
@@ -938,7 +934,7 @@ class StreamThemeRenderer(
         val w = width.toFloat()
         val h = height.toFloat()
         val path = Path()
-        val segs = 28
+        val segs = 16
         path.moveTo(0f, h)
         var prevX = 0f
         var prevY = baseY + sin(phase1.toDouble()).toFloat() * amp1 + cos(phase2.toDouble()).toFloat() * amp2
@@ -973,36 +969,24 @@ class StreamThemeRenderer(
         paint.color = Color.argb((alpha * 0.22f).toInt(), r, g, b)
         canvas.drawCircle(cx, cy, radius * 1.15f, paint)
 
-        // Delicate 6-arm crystal with dual chevron branches + center crystal
+        // Delicate 6-arm crystal with chevron branches + center dot (fast 1-pass for Android Go)
         paint.style = Paint.Style.STROKE
         paint.color = Color.argb(alpha, r, g, b)
-        paint.strokeWidth = (radius * 0.13f).coerceAtLeast(1.2f)
+        paint.strokeWidth = (radius * 0.14f).coerceAtLeast(1.2f)
         canvas.save()
         canvas.translate(cx, cy)
         canvas.rotate(angleDeg)
         for (i in 0 until 6) {
             val a = i * (PI / 3.0)
-            val cosA = cos(a).toFloat()
-            val sinA = sin(a).toFloat()
-            val ex = cosA * radius
-            val ey = sinA * radius
+            val ex = (cos(a) * radius).toFloat()
+            val ey = (sin(a) * radius).toFloat()
             canvas.drawLine(0f, 0f, ex, ey, paint)
 
-            // Outer chevron branches
-            val bx1 = ex * 0.68f
-            val by1 = ey * 0.68f
+            val bx1 = ex * 0.65f
+            val by1 = ey * 0.65f
             val len1 = radius * 0.30f
             canvas.drawLine(bx1, by1, bx1 + (cos(a + 0.72) * len1).toFloat(), by1 + (sin(a + 0.72) * len1).toFloat(), paint)
             canvas.drawLine(bx1, by1, bx1 + (cos(a - 0.72) * len1).toFloat(), by1 + (sin(a - 0.72) * len1).toFloat(), paint)
-
-            // Inner smaller chevron branches (for larger flakes)
-            if (radius >= 8f) {
-                val bx2 = ex * 0.38f
-                val by2 = ey * 0.38f
-                val len2 = radius * 0.22f
-                canvas.drawLine(bx2, by2, bx2 + (cos(a + 0.72) * len2).toFloat(), by2 + (sin(a + 0.72) * len2).toFloat(), paint)
-                canvas.drawLine(bx2, by2, bx2 + (cos(a - 0.72) * len2).toFloat(), by2 + (sin(a - 0.72) * len2).toFloat(), paint)
-            }
         }
         paint.style = Paint.Style.FILL
         canvas.drawCircle(0f, 0f, radius * 0.16f, paint)

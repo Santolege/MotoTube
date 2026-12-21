@@ -10,6 +10,27 @@
         android:layout_height="wrap_content"
         android:orientation="vertical">
 
+        <Button
+            android:id="@+id/btnAutoFetchStudio"
+            android:layout_width="match_parent"
+            android:layout_height="44dp"
+            android:layout_marginBottom="8dp"
+            android:backgroundTint="@color/live_green"
+            android:text="⚡ Автоподхват ключа и чата из YouTube Studio"
+            android:textColor="#000000"
+            android:textSize="12sp"
+            android:textStyle="bold" />
+
+        <Button
+            android:id="@+id/btnPasteSmart"
+            android:layout_width="match_parent"
+            android:layout_height="38dp"
+            android:layout_marginBottom="10dp"
+            android:backgroundTint="@color/bg_elevated"
+            android:text="📋 Умная вставка из буфера (ключ / ссылка эфира)"
+            android:textColor="@color/text_primary"
+            android:textSize="11sp" />
+
         <TextView
             android:layout_width="match_parent"
             android:layout_height="wrap_content"

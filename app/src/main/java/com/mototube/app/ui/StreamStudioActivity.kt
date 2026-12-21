@@ -2,6 +2,7 @@ package com.mototube.app.ui
 
 import android.Manifest
 import android.annotation.SuppressLint
+import android.content.ClipboardManager
 import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
@@ -136,6 +137,33 @@ class StreamStudioActivity : AppCompatActivity(), ConnectChecker, SurfaceHolder.
             openCameraAsync()
         } else {
             Toast.makeText(this, "Нужны разрешения на камеру и микрофон для стрима", Toast.LENGTH_LONG).show()
+        }
+    }
+
+    private val studioAutoFetchLauncher = registerForActivityResult(
+        ActivityResultContracts.StartActivityForResult()
+    ) { result ->
+        if (result.resultCode == RESULT_OK && result.data != null) {
+            val key = result.data?.getStringExtra("streamKey")?.trim() ?: ""
+            val vid = result.data?.getStringExtra("videoId")?.trim() ?: ""
+            if (key.isNotBlank() || vid.isNotBlank()) {
+                profile = profile.copy(
+                    streamKey = key.ifBlank { profile.streamKey },
+                    chatVideoId = vid.ifBlank { profile.chatVideoId }
+                )
+                MotoTubeApp.instance.store.saveStreamProfile(profile)
+                if (vid.isNotBlank()) {
+                    b.chatOverlayPanel.visibility = View.VISIBLE
+                    connectLiveChat(vid)
+                }
+                val parts = buildList {
+                    if (key.isNotBlank()) add("Ключ стрима ✓")
+                    if (vid.isNotBlank()) add("Чат эфира ✓")
+                }.joinToString(" • ")
+                Toast.makeText(this, "Подтянуто автоматически: $parts", Toast.LENGTH_LONG).show()
+            } else {
+                Toast.makeText(this, "Ключ не найден — нажмите «Копировать» в Studio и «Готово»", Toast.LENGTH_LONG).show()
+            }
         }
     }
 
@@ -1047,8 +1075,8 @@ class StreamStudioActivity : AppCompatActivity(), ConnectChecker, SurfaceHolder.
             imgFilter.setPosition(0f, 0f)
             themeFilter = imgFilter
 
-            val rw = if (profile.landscape) 640 else 360
-            val rh = if (profile.landscape) 360 else 640
+            val rw = if (profile.landscape) 426 else 240
+            val rh = if (profile.landscape) 240 else 426
             val renderer = StreamThemeRenderer(rw, rh)
             themeRenderer = renderer
 
@@ -1061,7 +1089,7 @@ class StreamStudioActivity : AppCompatActivity(), ConnectChecker, SurfaceHolder.
                     val active = theme.isAnimated || renderer.hasActiveInteractiveEffects()
                     if (active) {
                         renderedEmptyAfterEffects = false
-                        delay(80L) // ~12.5 FPS smooth animation
+                        delay(100L) // Smooth 10 FPS tuned for 2 GB RAM Android Go (Unisoc T606)
                         val bmp = runCatching { renderer.renderFrame(theme) }.getOrNull() ?: continue
                         runCatching { imgFilter.setImage(bmp) }
                     } else {
@@ -1070,7 +1098,7 @@ class StreamStudioActivity : AppCompatActivity(), ConnectChecker, SurfaceHolder.
                             val bmp = runCatching { renderer.renderFrame(theme) }.getOrNull()
                             if (bmp != null) runCatching { imgFilter.setImage(bmp) }
                         }
-                        delay(180L)
+                        delay(220L)
                     }
                 }
             }
@@ -1085,9 +1113,9 @@ class StreamStudioActivity : AppCompatActivity(), ConnectChecker, SurfaceHolder.
         motionDetectJob?.cancel()
         prevMotionGrid = null
         motionDetectJob = lifecycleScope.launch(Dispatchers.Default) {
-            delay(600L)
+            delay(800L)
             while (isActive && currentTheme == StreamOverlayTheme.NEW_YEAR_INTERACTIVE_DRIFT && !isBrbMode) {
-                delay(240L)
+                delay(420L)
                 if (!cam.isOnPreview) continue
                 runCatching {
                     cam.glInterface.takePhoto { bmp ->
@@ -1372,6 +1400,16 @@ class StreamStudioActivity : AppCompatActivity(), ConnectChecker, SurfaceHolder.
 
         db.btnTestChatTts.setOnClickListener {
             dialog.dismiss()
+            if (!profile.chatTtsEnabled) {
+                profile = profile.copy(chatTtsEnabled = true)
+                MotoTubeApp.instance.store.saveStreamProfile(profile)
+                updateChatHeaderLabel()
+            }
+            if (!ttsReady) {
+                initTts()
+                Toast.makeText(this, "Инициализация голоса TTS… Попробуйте ещё раз через 1 сек", Toast.LENGTH_SHORT).show()
+                return@setOnClickListener
+            }
             val samples = listOf(
                 Triple("AlexGamer", "Привет! Отличный стрим, звук и картинка супер!", "EN nick + RU text"),
                 Triple("MaxStream", "Привіт! Чудовий стрім, звук і картинка просто супер!", "EN nick + UK text"),
@@ -1389,6 +1427,39 @@ class StreamStudioActivity : AppCompatActivity(), ConnectChecker, SurfaceHolder.
             b.rvStreamChat.scrollToPosition((chatAdapter.itemCount - 1).coerceAtLeast(0))
             enqueueChatForTts(testMsg)
             Toast.makeText(this, "Тест озвучки ($langTag)", Toast.LENGTH_SHORT).show()
+        }
+
+        db.btnAutoFetchStudio.setOnClickListener {
+            dialog.dismiss()
+            studioAutoFetchLauncher.launch(Intent(this, GoogleLoginActivity::class.java).apply {
+                putExtra("autoFetchLiveKeys", true)
+                putExtra("title", "Автоподхват YouTube Studio")
+            })
+        }
+
+        db.btnPasteSmart.setOnClickListener {
+            val cm = getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+            val clip = cm.primaryClip?.getItemAt(0)?.coerceToText(this)?.toString()?.trim() ?: ""
+            if (clip.isBlank()) {
+                Toast.makeText(this, "Буфер обмена пуст", Toast.LENGTH_SHORT).show()
+                return@setOnClickListener
+            }
+            val keyMatch = Regex("\\b[a-z0-9]{4}-[a-z0-9]{4}-[a-z0-9]{4}-[a-z0-9]{4}(?:-[a-z0-9]{4})?\\b").find(clip)?.value
+            val vidMatch = YouTubeApi.extractVideoId(clip)
+            when {
+                keyMatch != null -> {
+                    db.etStreamKey.setText(keyMatch)
+                    Toast.makeText(this, "✓ Вставлен ключ трансляции", Toast.LENGTH_SHORT).show()
+                }
+                vidMatch != null -> {
+                    db.etChatVideoId.setText(vidMatch)
+                    Toast.makeText(this, "✓ Вставлен ID чата ($vidMatch)", Toast.LENGTH_SHORT).show()
+                }
+                else -> {
+                    db.etStreamKey.setText(clip)
+                    Toast.makeText(this, "Вставлено в поле ключа", Toast.LENGTH_SHORT).show()
+                }
+            }
         }
 
         db.btnTestAlert.setOnClickListener {

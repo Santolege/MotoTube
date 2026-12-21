@@ -10,7 +10,7 @@
 
 <p align="center">
   <img src="https://img.shields.io/badge/Android-6.0%2B%20%7C%20Android%2011%20Go-3DDC84?style=for-the-badge&logo=android&logoColor=white" alt="Android 6.0+ / Android 11 Go" />
-  <img src="https://img.shields.io/badge/Release-v1.0.0-FF0033?style=for-the-badge" alt="Release v1.0.0" />
+  <img src="https://img.shields.io/badge/Release-v1.1.0-FF0033?style=for-the-badge" alt="Release v1.1.0" />
   <img src="https://img.shields.io/badge/License-MIT-00B0FF?style=for-the-badge" alt="MIT License" />
   <img src="https://img.shields.io/badge/Languages-EN%20%7C%20RU%20%7C%20UK-orange?style=for-the-badge" alt="EN RU UK" />
 </p>
@@ -96,7 +96,7 @@ Enable/disable on the fly inside the **❄️ Themes & Games** dialog (works wit
 
 ## Installation
 
-1. Download **`MotoTube-v1.0.0.apk`** from the [Releases](https://github.com/Santolege/MotoTube/releases) page.
+1. Download **`MotoTube-v1.1.0.apk`** from the [Releases](https://github.com/Santolege/MotoTube/releases) page.
 2. On your Motorola / Android device, allow **Install unknown apps** for your browser or file manager.
 3. Tap the downloaded APK and select **Install**.
 4. Grant **Camera** and **Microphone** permissions when opening the Live Streaming Studio.
@@ -127,6 +127,6 @@ The compiled APK will be generated at `app/build/outputs/apk/debug/app-debug.apk
 ## Author & License
 
 - **Author**: [Santolege](https://github.com/Santolege)
-- **Version**: 1.0.0
+- **Version**: 1.1.0
 - **Year**: 2026
 - **License**: [MIT License](LICENSE)
