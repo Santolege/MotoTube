@@ -463,7 +463,7 @@ class StreamStudioActivity : AppCompatActivity(), ConnectChecker, SurfaceHolder.
                     .take(180)
                 if (cleanText.isBlank()) continue
 
-                val authorClean = nextMsg.author.trim()
+                val authorClean = nextMsg.author.trim().trimStart('@').trim()
                 if (authorClean.isNotBlank()) {
                     val authorLocale = detectSpeechLocale(authorClean)
                     if (authorLocale.language == msgLocale.language) {
@@ -475,8 +475,8 @@ class StreamStudioActivity : AppCompatActivity(), ConnectChecker, SurfaceHolder.
                         speakAndWait(writesWord, msgLocale, "chat_w_${System.currentTimeMillis()}")
                     }
                     if (!profile.chatTtsEnabled) continue
-                    // 1.5 second pause between "<author> пишет" and the actual comment text
-                    delay(1500L)
+                    // 1.0 second pause between "<author> пишет" and the actual comment text
+                    delay(1000L)
                 }
 
                 if (!profile.chatTtsEnabled) continue
@@ -565,14 +565,15 @@ class StreamStudioActivity : AppCompatActivity(), ConnectChecker, SurfaceHolder.
 
         // Speak donation message via TTS in detected language (RU / UK / EN)
         if (profile.ttsAlertsEnabled && ttsReady) {
-            val lang = detectSpeechLocale(message.ifBlank { author }).language
+            val cleanAuthor = author.trim().trimStart('@').trim()
+            val lang = detectSpeechLocale(message.ifBlank { cleanAuthor }).language
             val sentWord = when (lang) {
                 "uk" -> "надіслав"
                 "en" -> "sent"
                 else -> "отправил"
             }
-            val spoken = "$author $sentWord $amount. $message"
-            speakWithDetectedLanguage(spoken, message.ifBlank { author }, "donate_${System.currentTimeMillis()}")
+            val spoken = "$cleanAuthor $sentWord $amount. $message"
+            speakWithDetectedLanguage(spoken, message.ifBlank { cleanAuthor }, "donate_${System.currentTimeMillis()}")
         }
 
         alertHideJob = lifecycleScope.launch {
